@@ -1,0 +1,30 @@
+# Blueprint do Render. Com este arquivo no repo, o Render cria o servico
+# sozinho (New > Blueprint) em vez de voce preencher formulario.
+#
+# plan: free  -> 512MB de RAM, dorme depois de 15 min sem trafego e acorda em
+#                ~30s na primeira request. O /health é o jeito de acordar antes.
+services:
+  - type: web
+    name: app-intelligence-mcp
+    runtime: node
+    plan: free
+    region: oregon
+
+    # Instala so dependencia de producao e JA baixa o modelo, pra primeira
+    # request nao pagar o download.
+    buildCommand: npm ci --omit=dev && node -e "import('./src/embeddings.ts').then(m => m.warmUp())"
+    startCommand: node src/http.ts
+
+    healthCheckPath: /health
+
+    envVars:
+      # Node 25 roda .ts direto (type stripping nativo). Versao menor quebra.
+      - key: NODE_VERSION
+        value: 25.9.0
+      # sync: false = o Render PEDE o valor na criacao e nao guarda no git.
+      - key: MCP_TOKEN
+        sync: false
+      - key: EMBED_THREADS
+        value: "1"
+      - key: NODE_OPTIONS
+        value: "--max-old-space-size=320"

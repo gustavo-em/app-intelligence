@@ -1,0 +1,17 @@
+node_modules/
+# cache do modelo de embedding (baixado do Hugging Face no primeiro boot)
+.cache/
+# bases antigas de outros modelos
+*.db.bak
+# dados brutos intermediarios da coleta
+data/raw/
+data/clean/
+nvim.log
+probe-*.mjs
+probe-*.ts
+*.log
+
+# ATENCAO: data/reviews.json, data/app-meta.json e data/vectors.db FICAM no
+# repositorio de proposito. O deploy do Render clona o repo: se o indice nao
+# estiver versionado, o servidor sobe com banco vazio e a tool search_reviews
+# nao devolve nada. 1.7MB de SQLite é barato demais pra justificar o risco.

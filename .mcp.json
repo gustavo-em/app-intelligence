@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "app-intelligence": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "/Users/gustavorosa/Documents/app-inteligence/src/mcp.ts"
+      ],
+      "env": {}
+    }
+  }
+}

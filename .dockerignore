@@ -1,0 +1,8 @@
+node_modules
+.cache
+.git
+*.db.bak
+data/raw
+data/clean
+*.log
+probe-*

@@ -1,0 +1,19 @@
+{
+	"compilerOptions": {
+		"target": "es2023",
+		"module": "nodenext",
+		"moduleResolution": "nodenext",
+		"strict": true,
+    // As definicoes de tipo do transformers.js nao compilam sob nodenext estrito.
+    // skipLibCheck ignora os .d.ts de dependencias; o NOSSO codigo continua checado.
+    "skipLibCheck": true,
+		"noEmit": true,
+		"allowImportingTsExtensions": true,
+		"types": [
+			"node"
+		]
+	},
+	"include": [
+		"src"
+	]
+}
