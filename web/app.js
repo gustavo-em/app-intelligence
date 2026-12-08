@@ -268,23 +268,31 @@ async function prepararModelo() {
     return `<option value="${id}">${nomeCurto(id)} · ${rotulos[tam]} · ~${gbDoModelo(id)} GB</option>`;
   }).join('');
 
+  // Padrao: o mais potente. Computador modesto comeca no segundo (3B): o 7B
+  // ali tende a travar a aba ou nao caber, e a primeira impressao é a demo.
+  // Se ainda assim nao couber, carregarModelo desce sozinho.
+  // ?modelo=3B na URL escolhe outro (util pra gravar demo sem baixar 5 GB).
+  const modesto = maquina.nivel === 'fraco' && modelosDisponiveis.length > 1;
+  const padrao = modelosDisponiveis[modesto ? 1 : 0];
+  const pedido = new URLSearchParams(location.search).get('modelo')?.toUpperCase();
+  const escolhido = modelosDisponiveis.find((id) => id.includes(`-${pedido}-`)) ?? padrao;
+
   const textoNivel = {
     forte: 'Seu computador parece forte: o modelo mais potente deve rodar bem.',
     medio: 'Seu computador parece intermediário: o modelo mais potente pode ficar lento.',
-    fraco: 'Seu computador parece modesto: o modelo mais potente pode travar ou não caber na GPU.',
+    fraco: `Seu computador parece modesto: comecei pelo ${nomeCurto(padrao)}, mais leve.`,
   }[maquina.nivel];
+  // O botao oferece a outra opcao: o mais leve pra quem esta no 7B, o 7B pra quem comecou no 3B.
+  const alternativa = escolhido === modelosDisponiveis[0] ? modelosDisponiveis[1] : modelosDisponiveis[0];
+  const textoBotao = alternativa === modelosDisponiveis[0] ? `Tentar o ${nomeCurto(alternativa)}, mais potente` : `Usar o ${nomeCurto(alternativa)}`;
   el.maquinaSelo.hidden = false;
   el.maquinaSelo.textContent = `computador: ${{ forte: 'forte', medio: 'intermediário', fraco: 'modesto' }[maquina.nivel]}`;
   el.maquinaSelo.className = `selo ${maquina.nivel === 'forte' ? 'ok' : 'aviso'}`;
   el.maquinaSelo.title = maquina.detalhes;
   el.cargaMaquina.innerHTML = `${escapar(textoNivel)} <span title="${escapar(maquina.detalhes)}">(${escapar(maquina.detalhes)})</span>` +
-    (maquina.nivel !== 'forte' && modelosDisponiveis[1]
-      ? ` <button type="button" data-modelo="${modelosDisponiveis[1]}">Usar o ${nomeCurto(modelosDisponiveis[1])}</button>` : '');
+    (maquina.nivel !== 'forte' && alternativa
+      ? ` <button type="button" data-modelo="${alternativa}">${escapar(textoBotao)}</button>` : '');
 
-  // Padrao: sempre o mais potente. Se nao couber, carregarModelo desce sozinho.
-  // ?modelo=3B na URL escolhe outro (util pra gravar demo sem baixar 5 GB).
-  const pedido = new URLSearchParams(location.search).get('modelo')?.toUpperCase();
-  const escolhido = modelosDisponiveis.find((id) => id.includes(`-${pedido}-`)) ?? modelosDisponiveis[0];
   carregarModelo(escolhido);
 }
 
@@ -681,11 +689,29 @@ async function gerar(mensagens, bolha, passos) {
     if (texto.includes('<tool_call>')) {
       mostrarStatus(bolha, 'decidindo o que buscar…');
     } else {
-      bolha.innerHTML = `<p>${escapar(texto)}</p>`;
+      mostrarRascunho(bolha, texto);
     }
     el.mensagens.scrollTop = el.mensagens.scrollHeight;
   }
   return texto;
+}
+
+/**
+ * Enquanto o modelo escreve, o texto aparece como RASCUNHO: mais apagado, com
+ * cursor, sem os marcadores [F1] e sem markdown cru. Os marcadores so viram
+ * os trechos dos reviews quando a resposta termina e é verificada; mostrar
+ * "[F2]" no meio do texto parecia resposta pronta e quebrada.
+ */
+function mostrarRascunho(bolha, texto) {
+  const limpo = texto
+    .replace(/<tool_call>[\s\S]*$|<[^>\n]*$/, '') // chamada de tool nao é texto da resposta
+    .replace(/\s*\[\s*F\s?\d+(\s*[,;e]\s*\[?\s*F?\s?\d+\]?)*\s*\]/gi, '')
+    .replace(/\[?(ios-\d+|[0-9a-f]{8}-[0-9a-f-]{27})\]?/g, '')
+    .replace(/\s*\[[^\]\n]*$/, '') // marcador ainda pela metade no fim do stream
+    .replace(/\*\*|__/g, '')
+    .replace(/^\s*[-*]\s+/gm, '• ');
+  bolha.innerHTML = `<div class="rascunho">${escapar(limpo)}<span class="cursor"></span></div>` +
+    '<span class="pensando">escrevendo… os reviews citados aparecem quando terminar</span>';
 }
 
 async function executar(chamada, passos, ctx, analise) {
@@ -786,6 +812,8 @@ function adicionarMensagem(tipo, html) {
 
 function mostrarStatus(bolha, status) {
   const atual = bolha.querySelector('.pensando');
+  const rascunho = bolha.querySelector('.rascunho');
+  if (rascunho && !rascunho.textContent.trim()) rascunho.remove();
   if (atual) atual.textContent = status;
   else if (!bolha.textContent.trim() || bolha.querySelector('p')?.textContent.includes('<tool_call>')) {
     bolha.innerHTML = `<span class="pensando">${escapar(status)}</span>`;
