@@ -472,6 +472,7 @@ async function perguntar(pergunta) {
     const segundos = ((performance.now() - inicio) / 1000).toFixed(1);
     const numeros = new Map();
     bolha.innerHTML = formatarResposta(final || 'Não consegui montar uma resposta.', ctx, numeros);
+    inserirExemplos(bolha, ctx);
     renderizarPassos(bolha, passos);
     adicionarFontes(bolha, numeros, ctx);
     const rodape = document.createElement('div');
@@ -480,6 +481,7 @@ async function perguntar(pergunta) {
       (descartadas ? ` · ${descartadas} resposta(s) sem evidência descartada(s)` : '') +
       (semEvidencia ? ' · resposta do modelo descartada: nenhuma fonte' : '');
     bolha.append(rodape);
+    if (!semEvidencia) await adicionarOndeApareceu(bolha, ctx, rodape);
 
     // Sem os review_id no historico: medido, o 3B reaproveitava as citacoes da
     // resposta anterior numa pergunta nova (e a verificacao marcava "inventado").
@@ -678,9 +680,12 @@ function formatarResposta(texto, ctx, numeros = new Map()) {
         return `<span class="cita inventada" title="O id ${id} não veio de nenhuma ferramenta: o modelo inventou">inventado</span>`;
       }
       const fonte = ctx.fontes.find((f) => f.id === id);
-      if (fonte) numeros.set(id, fonte.n);
-      else if (!numeros.has(id)) numeros.set(id, numeros.size + 1);
-      return `<button type="button" class="cita ok" data-review="${id}" title="Abrir o review ${id}">F${numeros.get(id)}</button>`;
+      if (fonte) {
+        numeros.set(id, fonte.n);
+        return `<span class="ref" data-n="${fonte.n}"></span>`;
+      }
+      if (!numeros.has(id)) numeros.set(id, numeros.size + 1);
+      return `<button type="button" class="cita ok" data-review="${id}" title="Abrir o review ${id}">ver review</button>`;
     })
     // [F3] -> chip do review da fonte 3; fonte que nao existe = inventada.
     .replace(/\[\s*F\s?(\d+)\s*\]|\bF(\d+)\b/g, (_, a, b) => {
@@ -690,24 +695,132 @@ function formatarResposta(texto, ctx, numeros = new Map()) {
         return `<span class="cita inventada" title="A fonte F${n} não existe: o modelo inventou">inventado</span>`;
       }
       numeros.set(fonte.id, n);
-      return `<button type="button" class="cita ok" data-review="${fonte.id}" title="${escapar(fonte.app)} · ${fonte.loja} · nota ${fonte.nota}/5">F${n}</button>`;
+      return `<span class="ref" data-n="${n}"></span>`;
     })
     .replace(/\u0000INVENTADO\u0000/g,
       '<span class="cita inventada" title="O modelo pôs um marcador no lugar de um review real">inventado</span>');
 }
 
+/** Trecho curto do review, cortado em palavra inteira. */
+function trecho(texto, max = 170) {
+  if (texto.length <= max) return texto;
+  return `${texto.slice(0, max).replace(/\s+\S*$/, '')}…`;
+}
+
+/** Cartao de exemplo: o que o usuario escreveu, de qual app, loja e nota. */
+function cartaoExemplo(f) {
+  const classeLoja = f.loja === 'App Store' ? 'ios' : 'play';
+  return `<button type="button" class="exemplo" data-review="${escapar(f.id)}" title="Abrir o review inteiro">
+    <span class="aspas">“${escapar(trecho(f.texto))}”</span>
+    <span class="origem"><span class="loja ${classeLoja}">${f.loja}</span> ${escapar(f.app)} · ${'★'.repeat(Number(f.nota))}${'☆'.repeat(5 - Number(f.nota))}</span>
+  </button>`;
+}
+
 /**
- * Fontes que as tools devolveram e o modelo NAO citou. Fica visivel de onde a
- * resposta poderia ter vindo, mesmo quando o modelo pequeno esquece de citar.
+ * No lugar do marcador [F2], o EXEMPLO: o trecho do review que sustenta o
+ * ponto aparece logo abaixo dele. Quem le a resposta ve a evidencia sem
+ * clicar em nada.
  */
+function inserirExemplos(bolha, ctx) {
+  for (const bloco of bolha.querySelectorAll('p, li')) {
+    const refs = [...bloco.querySelectorAll('.ref')];
+    if (!refs.length) continue;
+    const ns = [...new Set(refs.map((r) => Number(r.dataset.n)))];
+    refs.forEach((r) => r.remove());
+    const div = document.createElement('div');
+    div.className = 'exemplos';
+    div.innerHTML = ns.map((n) => cartaoExemplo(ctx.fontes[n - 1])).join('');
+    bloco.append(div);
+  }
+}
+
+/** Reviews que a busca trouxe e o modelo nao usou: ficam a um clique. */
 function adicionarFontes(bolha, numeros, ctx) {
-  const naoCitados = [...ctx.ids].filter((id) => !numeros.has(id));
-  if (!naoCitados.length) return;
+  const naoCitadas = ctx.fontes.filter((f) => !numeros.has(f.id));
+  if (!naoCitadas.length) return;
   const det = document.createElement('details');
-  det.className = 'rodape';
-  det.innerHTML = `<summary>${numeros.size} citado(s) · mais ${naoCitados.length} review(s) consultado(s) e não citado(s)</summary>` +
-    naoCitados.map((id) => `<button type="button" class="cita ok" data-review="${id}" title="Abrir o review">${id.startsWith('ios-') ? 'App Store' : 'Google Play'} ·${id.slice(-5)}</button>`).join(' ');
+  det.className = 'rodape outros';
+  det.innerHTML = `<summary>Mais ${naoCitadas.length} review(s) que a busca trouxe e a resposta não usou</summary>` +
+    `<div class="exemplos">${naoCitadas.map(cartaoExemplo).join('')}</div>`;
   bolha.append(det);
+}
+
+// ---------------------------------------------------------------------------
+// ONDE APARECEU: contagem por app e por loja
+// ---------------------------------------------------------------------------
+
+/**
+ * Numeros da base inteira vem de get_app_overview: contagem é trabalho da
+ * tool, nunca do modelo. Busca uma vez por pagina e guarda.
+ */
+let numerosDaBase = null;
+function carregarNumerosDaBase() {
+  numerosDaBase ??= (async () => {
+    const fim = registrarChamada('tools/call get_app_overview', null);
+    try {
+      const texto = await mcp.callTool('get_app_overview', {});
+      fim('(números da base para a tabela "onde apareceu")\n\n' + texto);
+      return lerOverview(texto);
+    } catch (err) {
+      fim(err.message, { erro: true });
+      numerosDaBase = null; // tenta de novo na proxima pergunta
+      return new Map();
+    }
+  })();
+  return numerosDaBase;
+}
+
+/** "  Love8 - App (ltd.love8...)" + "    [App Store] local: 49 reviews | ... negativos (1-2*): 23 (47%)" */
+function lerOverview(texto) {
+  const porApp = new Map();
+  let atual = null;
+  for (const linha of texto.split('\n')) {
+    const cab = linha.match(/^ {2}\S.*\(([a-z0-9_]+\.[a-z0-9_.]+)\)\s*$/i);
+    if (cab) { atual = cab[1]; porApp.set(atual, {}); continue; }
+    const loja = linha.match(/\[(App Store|Google Play)\] local: (\d+) reviews .*negativos \(1-2\*\): (\d+) \((\d+)%\)/);
+    if (loja && atual) porApp.get(atual)[loja[1]] = { reviews: Number(loja[2]), negativos: Number(loja[3]), pct: Number(loja[4]) };
+  }
+  return porApp;
+}
+
+async function adicionarOndeApareceu(bolha, ctx, antesDe) {
+  if (!ctx.fontes.length) return;
+  const div = document.createElement('div');
+  div.className = 'onde';
+  div.innerHTML = '<p class="titulo-onde">Onde apareceu</p><p class="carregando">contando…</p>';
+  bolha.insertBefore(div, antesDe);
+
+  const idPorNome = new Map(mapaDeApps().map(([nome, id]) => [nome, id]));
+  const contagem = new Map(); // app -> { 'App Store': n, 'Google Play': n }
+  for (const f of ctx.fontes) {
+    if (!contagem.has(f.app)) contagem.set(f.app, { 'App Store': 0, 'Google Play': 0 });
+    contagem.get(f.app)[f.loja]++;
+  }
+  const base = await carregarNumerosDaBase();
+
+  const celulaBase = (app, loja) => {
+    const n = base.get(idPorNome.get(app))?.[loja];
+    return n ? `${n.negativos} <span class="pct">de ${n.reviews} (${n.pct}%)</span>` : '—';
+  };
+  const linhas = [...contagem].sort((a, b) =>
+    (b[1]['App Store'] + b[1]['Google Play']) - (a[1]['App Store'] + a[1]['Google Play']));
+  const total = (loja) => linhas.reduce((soma, [, c]) => soma + c[loja], 0);
+
+  div.innerHTML = `
+    <p class="titulo-onde">Onde apareceu</p>
+    <table>
+      <thead>
+        <tr><th rowspan="2">App</th><th colspan="2">Reviews sobre o tema nesta busca</th><th colspan="2">Reviews negativos (1–2★) na base</th></tr>
+        <tr><th><span class="loja ios">App Store</span></th><th><span class="loja play">Google Play</span></th>
+            <th><span class="loja ios">App Store</span></th><th><span class="loja play">Google Play</span></th></tr>
+      </thead>
+      <tbody>
+        ${linhas.map(([app, c]) => `<tr><td>${escapar(app)}</td><td>${c['App Store']}</td><td>${c['Google Play']}</td>
+          <td>${celulaBase(app, 'App Store')}</td><td>${celulaBase(app, 'Google Play')}</td></tr>`).join('')}
+      </tbody>
+      <tfoot><tr><td>Total</td><td>${total('App Store')}</td><td>${total('Google Play')}</td><td colspan="2"></td></tr></tfoot>
+    </table>
+    <p class="nota-onde">"Nesta busca" conta os reviews que a busca semântica trouxe para esta pergunta (até ${TOP_K_MAX} por busca), não todos os reviews do tema. A coluna da base conta todos os reviews de 1 e 2 estrelas coletados de cada app.</p>`;
 }
 
 async function abrirReview(id) {
@@ -747,7 +860,7 @@ el.mensagens.addEventListener('click', (e) => {
     perguntar(sugestao.textContent);
     return;
   }
-  const cita = e.target.closest('.cita.ok');
+  const cita = e.target.closest('.cita.ok, .exemplo');
   if (cita) abrirReview(cita.dataset.review);
 });
 

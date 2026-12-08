@@ -188,3 +188,34 @@ dialog .fechar { float: right; background: none; color: var(--suave); font-size:
   .grade { grid-template-columns: 1fr; }
   .chat, .bastidores { max-height: none; }
 }
+
+/* Exemplos: o trecho do review no lugar do marcador [F2] */
+.exemplos { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 4px; }
+.exemplo {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  background: var(--painel);
+  color: var(--texto);
+  border: 1px solid var(--borda);
+  border-left: 3px solid var(--destaque);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-weight: 400;
+}
+.exemplo:hover { border-color: var(--destaque); }
+.exemplo .aspas { font-style: italic; line-height: 1.45; }
+.exemplo .origem { font-size: 12px; color: var(--suave); }
+.msg .outros summary { cursor: pointer; }
+
+/* Onde apareceu */
+.onde { margin-top: 12px; border-top: 1px solid var(--borda); padding-top: 10px; }
+.titulo-onde { font-weight: 700; margin: 0 0 6px; }
+.onde table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.onde th, .onde td { padding: 5px 6px; text-align: right; border-bottom: 1px solid var(--borda); }
+.onde th:first-child, .onde td:first-child { text-align: left; }
+.onde th { font-weight: 600; color: var(--suave); font-size: 12px; }
+.onde tfoot td { font-weight: 700; border-bottom: 0; }
+.onde .pct { color: var(--suave); font-size: 12px; }
+.nota-onde, .onde .carregando { font-size: 12px; color: var(--suave); margin: 6px 0 0; }
