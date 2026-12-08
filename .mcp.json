@@ -3,9 +3,7 @@
     "app-intelligence": {
       "type": "stdio",
       "command": "node",
-      "args": [
-        "/Users/gustavorosa/Documents/app-inteligence/src/mcp.ts"
-      ],
+      "args": ["src/mcp.ts"],
       "env": {}
     }
   }

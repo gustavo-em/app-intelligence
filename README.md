@@ -32,6 +32,39 @@ Claude:  -> search_reviews(query="subscription charges and refunds", store="ios"
 **Live:** https://app-intelligence-mcp.onrender.com (free tier: the first
 request after 15 idle minutes takes up to a minute to wake the server).
 
+![Web chat answering which complaints Bumble users have on iPhone, each point backed by a quoted App Store review](docs/web-chat-answer.jpg)
+
+## Try it
+
+### In the browser
+
+Open https://app-intelligence-mcp.onrender.com in a desktop Chrome or Edge. The
+page checks the computer, loads a model onto its GPU and answers from the MCP
+server. Add `?modelo=3B` to the URL for a smaller download (~2.4 GB instead of
+~5 GB).
+
+### From your own MCP client
+
+The server is public at `https://app-intelligence-mcp.onrender.com/public/mcp`
+(Streamable HTTP, read-only, no token, 40 requests per minute per IP).
+
+| Client | How to add it |
+|---|---|
+| Claude Code | `claude mcp add --transport http app-intelligence https://app-intelligence-mcp.onrender.com/public/mcp` |
+| Claude Desktop / claude.ai | Settings > Connectors > Add custom connector, paste the URL |
+| Cursor | `~/.cursor/mcp.json`: `{"mcpServers": {"app-intelligence": {"url": "https://app-intelligence-mcp.onrender.com/public/mcp"}}}` |
+| VS Code | `.vscode/mcp.json`: `{"servers": {"app-intelligence": {"type": "http", "url": "https://app-intelligence-mcp.onrender.com/public/mcp"}}}` |
+
+Then ask, for example:
+
+- *Do que os usuários do Bumble mais reclamam no iPhone?*
+- *Compare the complaints about subscriptions between Tinder and Bumble.*
+- *Which app has the highest share of negative reviews on the App Store?*
+- *What features do users ask for in couples apps?*
+
+The reviews are in Brazilian Portuguese and the tool descriptions are written
+in Portuguese, but any client model can ask and answer in English.
+
 ## Tools
 
 | Tool | What it answers | How |
@@ -39,6 +72,26 @@ request after 15 idle minutes takes up to a minute to wake the server).
 | `search_reviews` | *What* users talk about: complaints, feature requests, bugs | Semantic search with filters for app, store (`play` / `ios`) and star rating, plus a similarity threshold |
 | `get_app_overview` | *How much*: review counts, average rating, negative vs positive, per app and per store, next to each store's global rating | Deterministic SQL, no model involved |
 | `get_review_by_id` | The full text of a cited review | Exact lookup, so every citation can be verified |
+
+### `search_reviews` parameters
+
+| Parameter | Type | Meaning |
+|---|---|---|
+| `query` | string, required | What to look for, in natural language. Phrased like a user's review works best ("o app trava quando abro o chat") |
+| `app_id` | enum, optional | One app (Google Play package name, used as the id for both stores) |
+| `categoria` | `casais` \| `namoro`, optional | Couples apps or dating apps |
+| `store` | `play` \| `ios`, optional | One store |
+| `max_score` / `min_score` | 1-5, optional | Star filter: `max_score: 2` for complaints, `min_score: 4` for praise |
+| `top_k` | 1-30, optional | How many reviews to return (default 8) |
+
+Each result line carries the app, store, similarity, stars, date and
+`review_id`, followed by the review text. Results below a similarity of 0.50
+are dropped, so an empty result means "the reviews don't talk about this".
+
+`get_app_overview` takes no parameters and returns, per app and per store,
+the review count, average rating, negative and positive counts with
+percentages, a ranking of negative share per store, and each store's global
+rating. `get_review_by_id` takes a `review_id` and returns the full review.
 
 The split between semantic and deterministic tools is the core design choice.
 A language model that counts the 8 reviews it retrieved and reports that as a
@@ -140,8 +193,10 @@ call and result.
   fit, it falls back to the 3B, then the 1.5B. It also estimates whether the
   computer is strong enough (WebGPU limits, `shader-f16`, RAM, cores) and
   warns before the download. First visit downloads the weights once; later
-  visits load from cache. `?modelo=3B` picks a smaller model. Needs a desktop
-  Chrome or Edge with WebGPU.
+  visits load from cache. A computer that looks modest starts on the 3B
+  instead. `?modelo=3B` picks a smaller model. While the model writes, the
+  text shows as a dimmed draft; citations turn into review quotes only after
+  the answer is verified. Needs a desktop Chrome or Edge with WebGPU.
 - **Tool calling without native support.** WebLLM only exposes native tools for
   8B Hermes models, so the page writes Qwen2.5's own `<tool_call>` format into
   the prompt and parses it.
@@ -155,6 +210,8 @@ call and result.
   are checked against what the tools actually returned: real ones are replaced
   by the quoted review itself (store, app, stars; click opens the full text),
   anything else is shown struck through as invented.
+![Charts under an answer: where the topic appeared per store, and the share of negative reviews in the dataset](docs/web-chat-charts.jpg)
+
 - **Charts from tool data, not from the model.** Below each answer, Chart.js
   draws where the topic appeared in this search (per app and store) and each
   app's share of 1-2 star reviews in the whole dataset, from
@@ -194,8 +251,9 @@ To track other apps, edit `APP_IDS` (Google Play package names) and `IOS_IDS`
 
 ### Use it from Claude Code (stdio)
 
-`.mcp.json` registers the server for this folder. Open Claude Code here, approve
-the `app-intelligence` server, and ask a question.
+`.mcp.json` registers the server for this folder over stdio. Open Claude Code
+here, approve the `app-intelligence` server, and ask a question. No network
+needed: the index and the embedding model are local.
 
 ### Run it over HTTP (and the web chat)
 
@@ -226,8 +284,26 @@ call the tools.
 - The corpus is a recent-reviews sample in one language and country, not a
   representative sample of each app's users.
 
+## MCP Registry
+
+`server.json` describes the public remote endpoint for the official
+[MCP Registry](https://registry.modelcontextprotocol.io) under the name
+`io.github.gustavo-em/app-intelligence`. To publish a new version, bump
+`version` and run:
+
+```bash
+mcp-publisher login github
+mcp-publisher publish
+```
+
 ## Notes
 
 Code comments are in Portuguese: the project doubled as a study log of each
 RAG and MCP concept, and the comments record the measurements behind each
 decision.
+
+## License
+
+MIT for the code. The dataset is a sample of public store reviews collected
+for analysis; reviewer names are not stored, and emails, phone numbers and
+@handles in review text are redacted.
