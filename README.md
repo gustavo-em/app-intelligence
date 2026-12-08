@@ -144,9 +144,18 @@ takes. A side panel shows every call, its arguments, and the raw result.
   question text and enforced on the call; arguments are validated against the
   schema the server publishes; percentages and the ranking are computed by
   `get_app_overview` instead of left to the model.
-- **Verified citations.** Every `review_id` in the answer is checked against the
-  ids the tools actually returned. Real ones become clickable `#1`, `#2` chips
-  that fetch the full review; anything else is shown struck through as invented.
+- **Answers only from what the tools returned.** Reviews reach the model as
+  numbered sources (`[F1]`, `[F2]`), and it must cite one per point. Citations
+  are checked against what the tools actually returned: real ones become
+  clickable chips that fetch the full review, anything else is shown struck
+  through as invented. A first answer with no tool call is rejected; if a
+  question ends with no source at all, the model's text is discarded and the
+  page says the reviews don't cover it.
+- **Queries that sound like reviews.** Measured: "o app não funciona direito"
+  returns 6 reviews (similarity up to 0.94); "reclamações sobre o app de casal"
+  returns none. Empty searches tell the model to rewrite the query in the
+  user's voice, and `search_reviews` takes a `categoria` filter (`casais`,
+  `namoro`) so a question about couples apps doesn't pull in Tinder.
 - **No token in the browser.** The page uses `/public/mcp`, which has no token
   but allows 40 requests per minute per IP. The tools are read-only and the
   corpus is public reviews, so the limit protects the free host's CPU.

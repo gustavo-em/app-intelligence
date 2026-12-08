@@ -243,13 +243,15 @@ export function searchByVector(
   topK: number,
   filters: {
     minSimilarity?: number; minScore?: number; maxScore?: number; appId?: string; store?: Store;
+    appIds?: string[];   // categoria: qualquer um destes apps
   } = {},
 ): RetrievedChunk[] {
   // Quanto mais restritivo o filtro, mais candidatos precisamos buscar antes
   // de filtrar. Filtrar por UM app entre 8 exige buscar bem mais fundo.
   // Filtrar por UM app entre 8, nas duas lojas, ja exige buscar fundo; app E
   // loja juntos cortam pra 1/16 do corpus.
-  const hasMetadataFilter = filters.minScore || filters.maxScore || filters.appId || filters.store;
+  const hasMetadataFilter =
+    filters.minScore || filters.maxScore || filters.appId || filters.store || filters.appIds;
   const overFetchFactor =
     filters.appId && filters.store ? 25 : filters.appId ? 15 : hasMetadataFilter ? 5 : 1;
 
@@ -289,6 +291,7 @@ export function searchByVector(
 
   if (filters.appId) retrieved = retrieved.filter((chunk) => chunk.appId === filters.appId);
   if (filters.store) retrieved = retrieved.filter((chunk) => chunk.store === filters.store);
+  if (filters.appIds) retrieved = retrieved.filter((chunk) => filters.appIds!.includes(chunk.appId));
   if (filters.minScore !== undefined) retrieved = retrieved.filter((chunk) => chunk.score >= filters.minScore!);
   if (filters.maxScore !== undefined) retrieved = retrieved.filter((chunk) => chunk.score <= filters.maxScore!);
   if (filters.minSimilarity !== undefined) {

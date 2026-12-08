@@ -75,7 +75,7 @@ import { readFileSync } from 'node:fs';
 import { openDb, searchByVector, indexStats, statsByApp } from './db.ts';
 import { embedQuery } from './embeddings.ts';
 import {
-  TOP_K, MIN_SIMILARITY, APP_META_JSON, APP_IDS,
+  TOP_K, MIN_SIMILARITY, APP_META_JSON, APP_IDS, CATEGORIAS,
 } from './config.ts';
 
 // Banco aberto uma vez no boot. Reabrir por chamada custaria carregar a
@@ -137,8 +137,9 @@ export function buildMcpServer(): McpServer {
         'relevantes da busca, nao uma amostra representativa. Para numeros, use get_app_overview.',
       inputSchema: z.object({
         query: z.string().describe(
-          'O tema em linguagem natural, em portugues, SEM o nome do app (o app vai em app_id). ' +
-          'Ex.: "app trava ao abrir o chat", "pedidos de novas funcionalidades".'),
+          // SEM exemplos de tema aqui: medido, o Qwen2.5 7B copiou os exemplos
+          // da descricao como se fossem achados dos reviews.
+          'O tema da pergunta em linguagem natural, em portugues, SEM o nome do app (o app vai em app_id).'),
         top_k: z.number().int().min(1).max(30).optional().describe(`Quantos reviews devolver (default ${TOP_K})`),
         max_score: z.number().int().min(1).max(5).optional()
           .describe('Apenas reviews com nota menor ou igual a esta. Use 2 para focar em reclamacoes.'),
@@ -147,15 +148,19 @@ export function buildMcpServer(): McpServer {
         app_id: z.enum(APP_IDS as [string, ...string[]]).optional()
           .describe(`Restringe a busca a UM app. Apps: ${APP_NOMES}. ` +
                     'Para comparar concorrentes, chame a tool uma vez por app.'),
+        categoria: z.enum(Object.keys(CATEGORIAS) as [string, ...string[]]).optional()
+          .describe('Restringe a uma categoria de apps: casais = apps para casais (Love8, Couple2, ' +
+                    'Couple Joy, Between, Candle, Everlove); namoro = apps de encontro (Tinder, Bumble).'),
         store: z.enum(['play', 'ios']).optional()
           .describe('Restringe a UMA loja: play = Google Play (Android), ios = App Store (iPhone/iOS). ' +
                     'Para comparar Android vs iPhone, chame uma vez com cada.'),
       }),
     },
-    async ({ query, top_k, max_score, min_score, app_id, store }) => {
+    async ({ query, top_k, max_score, min_score, app_id, store, categoria }) => {
       const questionVector = await embedQuery(query);
       const retrieved = searchByVector(db, questionVector, top_k ?? TOP_K, {
         minSimilarity: MIN_SIMILARITY, maxScore: max_score, minScore: min_score, appId: app_id, store,
+        appIds: categoria ? CATEGORIAS[categoria] : undefined,
       });
 
       if (retrieved.length === 0) {
@@ -163,7 +168,9 @@ export function buildMcpServer(): McpServer {
           content: [{
             type: 'text',
             text: `Nenhum review passou da similaridade minima (${MIN_SIMILARITY}) para "${query}". ` +
-                  `Nao ha informacao suficiente no dataset sobre esse tema.`,
+                  `Nao ha informacao suficiente no dataset sobre esse tema. ` +
+                  `Dica: a busca compara a query com o TEXTO dos reviews; frases como um usuario ` +
+                  `escreveria (primeira pessoa, concreto) encontram mais do que descricoes de analista.`,
           }],
         };
       }

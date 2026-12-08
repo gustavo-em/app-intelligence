@@ -37,6 +37,18 @@ export const APP_IDS = (process.env.APP_IDS ?? [
   'com.bumble.app',
 ].join(',')).split(',').map((s) => s.trim()).filter(Boolean);
 
+/**
+ * Categoria de cada app. Permite perguntar "apps de casais" sem que Tinder e
+ * Bumble entrem na resposta. App fora deste mapa nao entra em categoria nenhuma.
+ */
+export const CATEGORIAS: Record<string, string[]> = {
+  casais: [
+    'ltd.love8.couples.relationship', 'com.youloft.couple', 'com.angcosmin.couple',
+    'kr.co.vcnc.android.couple', 'com.encore.candleapp', 'com.nemlys.app',
+  ],
+  namoro: ['com.tinder', 'com.bumble.app'],
+};
+
 /** Compatibilidade: primeiro app da lista. */
 export const APP_ID = APP_IDS[0];
 
