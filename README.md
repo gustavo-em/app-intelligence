@@ -283,6 +283,14 @@ and 0.7 (36 answers):
 
 Per answer: [`evals/RESULTADOS-llm.md`](evals/RESULTADOS-llm.md).
 
+### Study track
+
+[`evals/estudo/`](evals/estudo/ESTUDO.md) has seven small evals, one concept each,
+written to learn from (in Portuguese): cosine similarity, retrieval metrics
+(precision@k, recall, MRR, nDCG), threshold choice with a confusion matrix, golden-set
+regression, robustness to rephrasing, answer faithfulness with planted defects, and an
+LLM-as-judge. `npm run estudo` runs them all in about 10 seconds.
+
 ## Web chat
 
 The page in `web/` is a second MCP client, written by hand so the protocol is

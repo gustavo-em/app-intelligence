@@ -11,7 +11,15 @@
     "start": "node src/http.ts",
     "agent": "node src/agent.ts",
     "test": "node --test evals/mcp.test.ts",
-    "eval": "node evals/similaridade.ts"
+    "eval": "node evals/similaridade.ts",
+    "estudo:01": "node evals/estudo/01-cosseno.ts",
+    "estudo:02": "node evals/estudo/02-metricas-busca.ts",
+    "estudo:03": "node evals/estudo/03-limite.ts",
+    "estudo:04": "node evals/estudo/04-regressao.ts",
+    "estudo:05": "node evals/estudo/05-robustez.ts",
+    "estudo:06": "node evals/estudo/06-fidelidade.ts",
+    "estudo:07": "node evals/estudo/07-llm-juiz.ts",
+    "estudo": "npm run -s estudo:01 && npm run -s estudo:02 && npm run -s estudo:03 && npm run -s estudo:04 && npm run -s estudo:05 && npm run -s estudo:06 && npm run -s estudo:07"
   },
   "keywords": [],
   "author": "",
