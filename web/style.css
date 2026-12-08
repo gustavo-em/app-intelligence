@@ -223,3 +223,5 @@ dialog .fechar { float: right; border: 0; background: none; color: var(--suave);
 /* Rascunho enquanto o modelo escreve */
 .rascunho { white-space: pre-wrap; color: var(--suave); margin-bottom: 10px; }
 .rascunho .cursor { display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--destaque); animation: pulso 1s infinite ease-in-out; }
+
+.aviso-fraco { background: var(--aviso-fundo); color: var(--aviso); padding: 8px 10px; border-radius: 8px; font-size: 13px; }

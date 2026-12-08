@@ -25,9 +25,11 @@ const MCP_URL = '/public/mcp';
 const MAX_ITERACOES = 5;          // teto do agent loop: modelo confuso nao vira loop infinito
 const MAX_CHARS_RESULTADO = 2400; // a janela de contexto é pequena; resultado grande expulsa a pergunta
 const CONTEXTO = 8192;            // tokens; o padrao do WebLLM pra Qwen2.5 é 4096
-// Temperatura do modelo. 0.2 por padrao; ?temperatura=0.7 na URL troca (usado
-// pela avaliacao em evals/llm.md, que mede o efeito nas chamadas e citacoes).
-let temperatura = Number(new URLSearchParams(location.search).get('temperatura') ?? 0.2);
+// Temperatura do modelo. 0 por padrao: em evals/RESULTADOS-llm.md, 0 e 0.2
+// acertaram o mesmo e 0.7 trocou o app nas respostas de numero. 0 ainda deixa
+// a resposta reproduzivel. ?temperatura=0.7 na URL troca.
+let temperatura = Number(new URLSearchParams(location.search).get('temperatura') ?? 0);
+const SIMILARIDADE_FORTE = 0.56; // abaixo disso, aviso de evidencia fraca (calibrado em evals/)
 const TOP_K_MAX = 8;              // mais reviews = mais tokens de entrada = resposta mais lenta na GPU do visitante
 
 const $ = (sel) => document.querySelector(sel);
@@ -511,6 +513,12 @@ function validarArgumentos(tool, args) {
     limpos[chave] = v;
   }
   if (props.top_k) limpos.top_k = Math.min(limpos.top_k ?? TOP_K_MAX, TOP_K_MAX);
+  // Faixa de nota impossivel. Medido na avaliacao: o 3B mandou max_score 2 e
+  // min_score 4 juntos, o que nao devolve nada. Sem as duas, a busca funciona.
+  if (limpos.min_score !== undefined && limpos.max_score !== undefined && limpos.min_score > limpos.max_score) {
+    delete limpos.min_score;
+    delete limpos.max_score;
+  }
   return limpos;
 }
 
@@ -642,6 +650,18 @@ async function perguntar(pergunta, { jaMostrada = false } = {}) {
     const numeros = new Map();
     bolha.innerHTML = formatarResposta(final || 'Não consegui montar uma resposta.', ctx, numeros);
     inserirExemplos(bolha, ctx);
+    // EVIDENCIA FRACA: medido com as 51 perguntas de evals/, perguntas fora do
+    // assunto que ainda passam do limite ficam com o melhor review entre 0.50 e
+    // 0.53 ("meu time perdeu a final": 0.525); as do tema quase sempre passam
+    // de 0.56. Abaixo disso a resposta fica, mas com o aviso na frente.
+    const melhor = Math.max(0, ...ctx.fontes.map((f) => f.similaridade ?? 0));
+    if (!semEvidencia && ctx.fontes.length && melhor < SIMILARIDADE_FORTE) {
+      const aviso = document.createElement('p');
+      aviso.className = 'aviso-fraco';
+      aviso.textContent = `Atenção: os reviews encontrados são pouco parecidos com a pergunta (melhor similaridade ${melhor.toFixed(2)}). ` +
+        'A base provavelmente não fala disso; trate a resposta abaixo com cuidado.';
+      bolha.prepend(aviso);
+    }
     adicionarFontes(bolha, numeros, ctx);
     if (!semEvidencia) await adicionarGraficos(bolha, ctx);
     // Resultado estruturado da ultima pergunta: e o que a avaliacao automatica le.
@@ -747,6 +767,13 @@ async function executar(chamada, passos, ctx, analise) {
     if (analise.loja) args.store = analise.loja;
     else delete args.store;
   }
+  // TRAVA de app: pergunta que cita UM app busca so nele. Medido na avaliacao:
+  // em "O Tinder trava muito no iPhone?" o 3B pos "Tinder" dentro da query e
+  // nao usou app_id, nas temperaturas 0 e 0.2. Com dois apps citados nao da
+  // pra saber qual é qual chamada, entao so a de um app é travada.
+  if ('app_id' in (tool.inputSchema?.properties ?? {}) && analise.apps?.length === 1 && !args.app_id) {
+    args.app_id = analise.apps[0][1];
+  }
   // Mesma trava pra categoria: "apps de casais" nao pode trazer Tinder.
   if ('categoria' in (tool.inputSchema?.properties ?? {})) {
     if (analise.categoria && !args.app_id) args.categoria = analise.categoria;
@@ -844,14 +871,15 @@ function filtrarApps(linhas, ctx) {
 function lerFontes(texto) {
   const nomes = new Map(mapaDeApps().map(([nome, id]) => [id, nome]));
   const fontes = [];
-  const re = /^\[\d+\] app (\S+) \| loja (\w+) \| similaridade [\d.]+ \| nota (\d)\/5 \| \S+ \| review_id (\S+)\n([\s\S]*?)(?=\n\n\[\d+\] app |\s*(?![\s\S]))/gm;
+  const re = /^\[\d+\] app (\S+) \| loja (\w+) \| similaridade ([\d.]+) \| nota (\d)\/5 \| \S+ \| review_id (\S+)\n([\s\S]*?)(?=\n\n\[\d+\] app |\s*(?![\s\S]))/gm;
   for (const m of texto.matchAll(re)) {
     fontes.push({
       app: nomes.get(m[1]) ?? m[1],
       loja: m[2] === 'ios' ? 'App Store' : 'Google Play',
-      nota: m[3],
-      id: m[4],
-      texto: m[5].trim(),
+      similaridade: Number(m[3]),
+      nota: m[4],
+      id: m[5],
+      texto: m[6].trim(),
     });
   }
   return fontes;

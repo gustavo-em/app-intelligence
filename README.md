@@ -256,6 +256,33 @@ What the numbers say:
 The full per-question breakdown is in
 [`evals/RESULTADOS-similaridade.md`](evals/RESULTADOS-similaridade.md).
 
+### Temperature
+
+The same 12 questions through Qwen2.5 3B in the browser at temperature 0, 0.2
+and 0.7 (36 answers):
+
+| | 0 | 0.2 | 0.7 |
+|---|---:|---:|---:|
+| Right `app_id` when the question names an app | 4/5 | 4/5 | 5/5 |
+| Number questions answered with the right app | 2/2 | 2/2 | 0/2 |
+| Query free of app names | 7/12 | 7/12 | 8/12 |
+| Off-topic question not answered from reviews | 1/2 | 1/2 | 1/2 |
+| Average seconds per answer | 53 | 63 | 57 |
+
+- 0 and 0.2 behave the same. The web chat uses 0, so the same question gives
+  the same answer.
+- 0.7 drifts from the tool result: asked which app has the most negative App
+  Store reviews, it got the numbers and answered Bumble 70% when Tinder has
+  77%.
+- What temperature doesn't fix is fixed around the model: the server strips
+  app names from the query (the model wrote "Tinder banimento" in a third of
+  the searches), the client fills `app_id` when the question names one app,
+  and the client warns when the best cited review is below 0.56 similarity
+  (the "lost the championship final" question found a review about a game
+  crashing).
+
+Per answer: [`evals/RESULTADOS-llm.md`](evals/RESULTADOS-llm.md).
+
 ## Web chat
 
 The page in `web/` is a second MCP client, written by hand so the protocol is
