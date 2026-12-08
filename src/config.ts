@@ -236,6 +236,14 @@ export const PORT = Number(process.env.PORT ?? 8787);
 // (`pbcopy` de um `cut` copia o \n). Com ela, nenhum Bearer bate nunca.
 export const MCP_TOKEN = (process.env.MCP_TOKEN ?? '').trim();
 
+/**
+ * Limite da rota publica /public/mcp (a que a pagina web usa, sem token).
+ * Uma pergunta no chat gasta de 2 a 6 requests (initialize, tools/list e uma
+ * por tool chamada). 40 por minuto deixa conversar e barra script de abuso.
+ */
+export const PUBLIC_RATE_LIMIT = Number(process.env.PUBLIC_RATE_LIMIT ?? 40);
+export const PUBLIC_RATE_WINDOW_MS = 60_000;
+
 // ---------------------------------------------------------------------------
 // AGENT (Modulo 8)
 // ---------------------------------------------------------------------------

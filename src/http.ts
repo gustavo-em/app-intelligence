@@ -47,11 +47,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { extname, join, normalize, sep } from 'node:path';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { buildMcpServer, db } from './mcp.ts';
 import { indexStats } from './db.ts';
 import { warmUp } from './embeddings.ts';
-import { PORT, MCP_TOKEN, EMBED_MODEL } from './config.ts';
+import { PORT, MCP_TOKEN, EMBED_MODEL, PUBLIC_RATE_LIMIT, PUBLIC_RATE_WINDOW_MS } from './config.ts';
 
 // ---------------------------------------------------------------------------
 // HANDLER DO SDK
@@ -173,6 +175,84 @@ function rotaDeSaude(res: ServerResponse): void {
   }, null, 2));
 }
 
+// ---------------------------------------------------------------------------
+// INTERFACE WEB (pasta web/)
+// ---------------------------------------------------------------------------
+
+/**
+ * A pagina é estatica: o modelo de linguagem roda NO NAVEGADOR do visitante
+ * (WebLLM + WebGPU), nao aqui. Este servidor so entrega os arquivos e as tools.
+ * Por isso o host gratuito de 512MB aguenta: nenhum LLM roda no servidor.
+ */
+const WEB_DIR = join(process.cwd(), 'web');
+const TIPOS: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
+
+/** Devolve true se serviu um arquivo de web/. */
+async function servirEstatico(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  if (req.method !== 'GET') return false;
+  const caminho = new URL(req.url ?? '/', 'http://x').pathname;
+  const relativo = caminho === '/' ? 'index.html' : caminho.slice(1);
+  if (!TIPOS[extname(relativo)]) return false;
+  // normalize + checagem de prefixo: impede `/../src/config.ts`.
+  const arquivo = normalize(join(WEB_DIR, relativo));
+  if (!arquivo.startsWith(WEB_DIR + sep)) return false;
+  try {
+    const corpo = await readFile(arquivo);
+    res.writeHead(200, { 'content-type': TIPOS[extname(relativo)], 'cache-control': 'no-cache' });
+    res.end(corpo);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ROTA PUBLICA DO MCP (/public/mcp)
+// ---------------------------------------------------------------------------
+
+/**
+ * A pagina web precisa chamar as tools SEM token: qualquer token posto no
+ * navegador vira publico no primeiro "ver codigo-fonte". Entao existem duas
+ * portas pro MESMO servidor MCP:
+ *   /mcp         com Bearer token, sem limite (Claude Code, agent.ts)
+ *   /public/mcp  sem token, com limite de requests por IP (a pagina web)
+ *
+ * Expor sem token é aceitavel AQUI porque as tools sao read-only e o corpus é
+ * de reviews publicos. O que o limite protege é a CPU do host gratuito.
+ *
+ * Janela fixa em memoria: simples e suficiente pra uma instancia so. Com
+ * varias instancias o contador teria que ir pra um Redis.
+ */
+const contagemPorIp = new Map<string, { inicio: number; n: number }>();
+
+function ipDe(req: IncomingMessage): string {
+  // Atras do proxy do Render o IP real vem no x-forwarded-for (o primeiro).
+  const fwd = req.headers['x-forwarded-for'];
+  const primeiro = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim();
+  return primeiro || req.socket.remoteAddress || '?';
+}
+
+function dentroDoLimite(req: IncomingMessage): boolean {
+  const agora = Date.now();
+  const ip = ipDe(req);
+  const atual = contagemPorIp.get(ip);
+  if (!atual || agora - atual.inicio > PUBLIC_RATE_WINDOW_MS) {
+    contagemPorIp.set(ip, { inicio: agora, n: 1 });
+    // Limpeza preguicosa pra o Map nao crescer pra sempre.
+    if (contagemPorIp.size > 5000) {
+      for (const [k, v] of contagemPorIp) if (agora - v.inicio > PUBLIC_RATE_WINDOW_MS) contagemPorIp.delete(k);
+    }
+    return true;
+  }
+  atual.n++;
+  return atual.n <= PUBLIC_RATE_LIMIT;
+}
+
 async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
     if (req.method === 'GET' && req.url?.startsWith('/health')) {
@@ -180,7 +260,16 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
       return;
     }
 
-    if (!autorizar(req)) {
+    if (await servirEstatico(req, res)) return;
+
+    const publica = req.url?.startsWith('/public/mcp') ?? false;
+    if (publica && !dentroDoLimite(req)) {
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': String(PUBLIC_RATE_WINDOW_MS / 1000) });
+      res.end(JSON.stringify({ error: 'muitas requisicoes, espere um minuto' }));
+      return;
+    }
+
+    if (!publica && !autorizar(req)) {
       // WWW-Authenticate é o cabecalho que diz ao cliente COMO se autenticar.
       res.writeHead(401, {
         'content-type': 'application/json',
@@ -221,5 +310,5 @@ console.log(`[http] modelo ${EMBED_MODEL} carregado em ${ms}ms`);
 console.log(`[http] indice: ${JSON.stringify(indexStats(db))}`);
 
 createServer((req, res) => { void onRequest(req, res); }).listen(PORT, () => {
-  console.log(`[http] MCP em http://localhost:${PORT}/  | saude: /health`);
+  console.log(`[http] pagina em http://localhost:${PORT}/  | MCP: /mcp (token), /public/mcp (limite por IP) | saude: /health`);
 });

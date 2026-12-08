@@ -25,6 +25,12 @@ Claude:  -> search_reviews(query="subscription charges and refunds", store="ios"
    multilingual embedding model that runs inside the Node process.
 4. **Serves** three tools over MCP, both locally (stdio) and remotely
    (Streamable HTTP with a bearer token).
+5. **Ships a web chat** where the language model runs in the visitor's browser
+   (WebLLM on WebGPU) and calls the same MCP server. No LLM runs on the server,
+   so a question costs nothing to host.
+
+**Live:** https://app-intelligence-mcp.onrender.com (free tier: the first
+request after 15 idle minutes takes up to a minute to wake the server).
 
 ## Tools
 
@@ -53,6 +59,7 @@ flowchart LR
   M --> H[http.ts<br/>Streamable HTTP + bearer token]
   H -->|HTTPS| RC[Remote MCP clients]
   M --> A[agent.ts<br/>hand-written agent loop]
+  H -->|/public/mcp, rate limited| W[Web chat<br/>Qwen2.5 in the browser via WebLLM]
 ```
 
 | File | Role |
@@ -62,7 +69,8 @@ flowchart LR
 | `src/embeddings.ts` | Embedding model (`paraphrase-multilingual-MiniLM-L12-v2`, q8, 384 dimensions) via transformers.js |
 | `src/db.ts` | Vector store: schema, KNN search, metadata filters, per-app stats |
 | `src/mcp.ts` | MCP server and tool definitions (stdio entry point) |
-| `src/http.ts` | Same server over Streamable HTTP, with `/health` and bearer auth |
+| `src/http.ts` | Same server over Streamable HTTP: `/mcp` (bearer token), `/public/mcp` (rate limited, for the web chat), `/health`, and the static page |
+| `web/app.js` | Browser MCP client, WebLLM model loading, and the agent loop with verified citations |
 | `src/rag.ts` | Standalone RAG pipeline (retrieve, then answer with a local Ollama model) |
 | `src/agent.ts` | Minimal agent loop that discovers the tools over MCP and lets a local model call them |
 | `src/config.ts` | Every tunable in one place: apps, stores, top-k, threshold, model |
@@ -119,6 +127,30 @@ model not to present the local sample as the app's reputation.
 - **Model version guard.** The index records which embedding model built it and
   refuses to mix vectors from a different model.
 
+## Web chat
+
+The page in `web/` is a second MCP client, written by hand so the protocol is
+visible: `initialize`, `tools/list`, then `tools/call` for each step the model
+takes. A side panel shows every call, its arguments, and the raw result.
+
+- **Model in the browser.** Qwen2.5 (1.5B, 3B or 7B, quantized) runs on the
+  visitor's GPU through WebLLM. First visit downloads the weights once; later
+  visits load from cache. Needs a desktop Chrome or Edge with WebGPU.
+- **Tool calling without native support.** WebLLM only exposes native tools for
+  8B Hermes models, so the page writes Qwen2.5's own `<tool_call>` format into
+  the prompt and parses it.
+- **Small model, deterministic guardrails.** Measured failures of the 3B model
+  turned into code, not prompt tweaks: app and store are detected from the
+  question text and enforced on the call; arguments are validated against the
+  schema the server publishes; percentages and the ranking are computed by
+  `get_app_overview` instead of left to the model.
+- **Verified citations.** Every `review_id` in the answer is checked against the
+  ids the tools actually returned. Real ones become clickable `#1`, `#2` chips
+  that fetch the full review; anything else is shown struck through as invented.
+- **No token in the browser.** The page uses `/public/mcp`, which has no token
+  but allows 40 requests per minute per IP. The tools are read-only and the
+  corpus is public reviews, so the limit protects the free host's CPU.
+
 ## Running locally
 
 Requires Node 25+ (runs TypeScript directly through type stripping, no build
@@ -146,10 +178,10 @@ To track other apps, edit `APP_IDS` (Google Play package names) and `IOS_IDS`
 `.mcp.json` registers the server for this folder. Open Claude Code here, approve
 the `app-intelligence` server, and ask a question.
 
-### Run it over HTTP
+### Run it over HTTP (and the web chat)
 
 ```bash
-MCP_TOKEN=your-secret node src/http.ts
+MCP_TOKEN=your-secret node src/http.ts       # page at http://localhost:8787
 curl localhost:8787/health
 claude mcp add --transport http app-intelligence http://localhost:8787/mcp \
   --header "Authorization: Bearer your-secret"

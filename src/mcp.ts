@@ -82,6 +82,23 @@ import {
 // extensao a cada request.
 export const db = openDb();
 
+/**
+ * "Bumble" -> com.bumble.app. O modelo recebe so o enum de pacotes e precisa
+ * adivinhar qual é qual; modelo pequeno erra e busca sem filtro. Listar o nome
+ * junto do id na descricao do parametro resolve pra QUALQUER cliente MCP.
+ * Nome curto = titulo da loja ate o primeiro ':', '-' ou '—'.
+ */
+function nomesDosApps(): string {
+  let snaps: Record<string, any> = {};
+  try { snaps = JSON.parse(readFileSync(APP_META_JSON, 'utf8')); } catch { /* sem snapshot */ }
+  return APP_IDS.map((id) => {
+    const titulo: string = snaps[id]?.title ?? snaps[id]?.play?.title ?? '';
+    const curto = titulo.split(/\s*[:\-—–]\s*/)[0].trim();
+    return curto ? `${curto} = ${id}` : id;
+  }).join('; ');
+}
+const APP_NOMES = nomesDosApps();
+
 
 /**
  * FABRICA DO SERVER.
@@ -119,16 +136,19 @@ export function buildMcpServer(): McpServer {
         'NAO use para contagens ou estatisticas do app inteiro: os resultados sao os mais ' +
         'relevantes da busca, nao uma amostra representativa. Para numeros, use get_app_overview.',
       inputSchema: z.object({
-        query: z.string().describe('A pergunta ou tema em linguagem natural'),
+        query: z.string().describe(
+          'O tema em linguagem natural, em portugues, SEM o nome do app (o app vai em app_id). ' +
+          'Ex.: "app trava ao abrir o chat", "pedidos de novas funcionalidades".'),
         top_k: z.number().int().min(1).max(30).optional().describe(`Quantos reviews devolver (default ${TOP_K})`),
         max_score: z.number().int().min(1).max(5).optional()
           .describe('Apenas reviews com nota menor ou igual a esta. Use 2 para focar em reclamacoes.'),
         min_score: z.number().int().min(1).max(5).optional()
           .describe('Apenas reviews com nota maior ou igual a esta. Use 4 para focar em elogios.'),
         app_id: z.enum(APP_IDS as [string, ...string[]]).optional()
-          .describe('Restringe a busca a UM app. Para comparar concorrentes, chame a tool uma vez por app.'),
+          .describe(`Restringe a busca a UM app. Apps: ${APP_NOMES}. ` +
+                    'Para comparar concorrentes, chame a tool uma vez por app.'),
         store: z.enum(['play', 'ios']).optional()
-          .describe('Restringe a UMA loja: play = Google Play (Android), ios = App Store (iPhone). ' +
+          .describe('Restringe a UMA loja: play = Google Play (Android), ios = App Store (iPhone/iOS). ' +
                     'Para comparar Android vs iPhone, chame uma vez com cada.'),
       }),
     },
@@ -201,10 +221,31 @@ export function buildMcpServer(): McpServer {
         `  reviews indexados: ${dbStats.reviews} | chunks: ${dbStats.chunks} | apps: ${new Set(appStats.map((app) => app.app_id)).size}`,
         `  modelo de embedding: ${dbStats.model} (${dbStats.dimensions} dimensoes)`,
         '',
-        'POR APP E LOJA — numeros exatos do dataset local vs numeros globais da loja:',
       ];
 
+      // RANKING PRONTO, antes da tabela. Comparar 16 linhas e achar o maior é
+      // trivial em codigo e dificil pra modelo pequeno (medido: o 3B apontava
+      // Bumble 66% quando o maior era Tinder 79%). Ordenar é trabalho da tool.
+      const nomeCurto = (id: string) =>
+        String(snaps[id]?.title ?? snaps[id]?.play?.title ?? id).split(/\s*[:\-—–]\s*/)[0];
+      lines.push('RANKING — % de reviews negativos (1-2*) no dataset local, do maior pro menor:');
+      for (const loja of ['ios', 'play'] as const) {
+        const ordenados = appStats
+          .filter((app) => app.store === loja && Number(app.reviews) > 0)
+          .map((app) => ({ app, p: Number(app.negative_count) / Number(app.reviews) }))
+          .sort((a, b) => b.p - a.p);
+        lines.push(`  ${loja === 'ios' ? 'App Store' : 'Google Play'}: ` + ordenados
+          .map(({ app, p }) => `${nomeCurto(app.app_id)} ${Math.round(p * 100)}% (${app.negative_count}/${app.reviews})`)
+          .join(', '));
+      }
+
+      lines.push('', 'POR APP E LOJA — numeros exatos do dataset local vs numeros globais da loja:');
+
       const lojaNome = { play: 'Google Play', ios: 'App Store' } as const;
+      // Porcentagem PRONTA: proporcao é aritmetica, e aritmetica é da tool.
+      // Medido: o Qwen2.5 3B recebia so as contagens e apontava o app errado
+      // como o de maior proporcao de negativos.
+      const pct = (parte: number, total: number) => `${total ? Math.round((100 * Number(parte)) / Number(total)) : 0}%`;
       let ultimoApp = '';
       for (const app of appStats) {
         const entry = snaps[app.app_id] ?? {};
@@ -216,8 +257,8 @@ export function buildMcpServer(): McpServer {
         }
         lines.push(
           `    [${lojaNome[app.store as 'play' | 'ios'] ?? app.store}] local: ${app.reviews} reviews | ` +
-          `nota media ${app.avg_score} | negativos (1-2*): ${app.negative_count} | ` +
-          `positivos (4-5*): ${app.positive_count}`,
+          `nota media ${app.avg_score} | negativos (1-2*): ${app.negative_count} (${pct(app.negative_count, app.reviews)}) | ` +
+          `positivos (4-5*): ${app.positive_count} (${pct(app.positive_count, app.reviews)})`,
           `      global: nota ${snap.score?.toFixed?.(2) ?? '?'} | ${snap.ratings ?? '?'} ratings` +
           (app.store === 'play' ? ` | instalacoes ${snap.installs ?? '?'}` : ''),
         );

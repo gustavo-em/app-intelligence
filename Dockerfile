@@ -11,6 +11,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 COPY src ./src
+COPY web ./web
 # O indice vetorial vai DENTRO da imagem. Sem ele o server sobe vazio.
 COPY data/reviews.json data/app-meta.json data/vectors.db ./data/
 
