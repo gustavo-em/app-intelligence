@@ -2,21 +2,20 @@
   "ltd.love8.couples.relationship": {
     "title": "Love8 - App para casais",
     "play": {
-      "appId": "ltd.love8.couples.relationship",
       "title": "Love8 - App para casais",
-      "score": 4.685811,
-      "ratings": 54439,
-      "reviews": 870,
+      "score": 4.6308722,
+      "ratings": 54976,
+      "reviews": 884,
       "histogram": {
-        "1": 1835,
-        "2": 352,
-        "3": 1464,
-        "4": 5692,
-        "5": 45056
+        "1": 2765,
+        "2": 368,
+        "3": 1474,
+        "4": 5162,
+        "5": 45186
       },
       "installs": "10.000.000+",
       "currentVersion": "VARY",
-      "collectedAt": "2026-11-27T13:29:20.443Z"
+      "collectedAt": "2026-12-08T13:10:41.318Z"
     },
     "ios": {
       "title": "Love8 - App para casais",
@@ -32,27 +31,26 @@
       },
       "installs": null,
       "currentVersion": "3.31.0",
-      "collectedAt": "2026-12-08T10:37:45.137Z"
+      "collectedAt": "2026-12-08T13:10:49.021Z"
     }
   },
   "com.youloft.couple": {
     "title": "Couple2 - Espaço para Casais",
     "play": {
-      "appId": "com.youloft.couple",
       "title": "Couple2 - Espaço para Casais",
-      "score": 4.75748,
-      "ratings": 34156,
-      "reviews": 1897,
+      "score": 4.7359376,
+      "ratings": 34251,
+      "reviews": 1899,
       "histogram": {
-        "1": 644,
-        "2": 483,
-        "3": 1235,
-        "4": 1773,
-        "5": 30012
+        "1": 801,
+        "2": 532,
+        "3": 1172,
+        "4": 1871,
+        "5": 29858
       },
       "installs": "1.000.000+",
-      "currentVersion": "1.5.3",
-      "collectedAt": "2026-11-27T13:29:21.491Z"
+      "currentVersion": "1.5.4",
+      "collectedAt": "2026-12-08T13:10:51.341Z"
     },
     "ios": {
       "title": "Couple2—space for couples",
@@ -68,27 +66,26 @@
       },
       "installs": null,
       "currentVersion": "1.5.4",
-      "collectedAt": "2026-12-08T10:38:20.107Z"
+      "collectedAt": "2026-12-08T13:11:04.731Z"
     }
   },
   "com.angcosmin.couple": {
     "title": "Couple Joy - App de Casal",
     "play": {
-      "appId": "com.angcosmin.couple",
       "title": "Couple Joy - App de Casal",
-      "score": 4.61,
-      "ratings": 81528,
-      "reviews": 89,
+      "score": 4.52,
+      "ratings": 82050,
+      "reviews": 91,
       "histogram": {
-        "1": 3257,
-        "2": 814,
-        "3": 4885,
-        "4": 6514,
-        "5": 65955
+        "1": 4868,
+        "2": 811,
+        "3": 4868,
+        "4": 7302,
+        "5": 63996
       },
       "installs": "1.000.000+",
       "currentVersion": "4.29.0",
-      "collectedAt": "2026-11-27T13:29:22.509Z"
+      "collectedAt": "2026-12-08T13:11:07.139Z"
     },
     "ios": {
       "title": "Couple Joy - App para casais",
@@ -104,27 +101,26 @@
       },
       "installs": null,
       "currentVersion": "4.29.0",
-      "collectedAt": "2026-12-08T10:38:54.505Z"
+      "collectedAt": "2026-12-08T13:11:08.650Z"
     }
   },
   "kr.co.vcnc.android.couple": {
     "title": "Between - Private Couples App",
     "play": {
-      "appId": "kr.co.vcnc.android.couple",
       "title": "Between - Private Couples App",
-      "score": 4.28,
-      "ratings": 536402,
+      "score": 4.26,
+      "ratings": 536115,
       "reviews": 420,
       "histogram": {
-        "1": 58719,
-        "2": 15850,
-        "3": 32061,
-        "4": 37465,
-        "5": 391224
+        "1": 58648,
+        "2": 15831,
+        "3": 37420,
+        "4": 37420,
+        "5": 385714
       },
       "installs": "10.000.000+",
       "currentVersion": "5.15.02",
-      "collectedAt": "2026-11-27T13:29:24.034Z"
+      "collectedAt": "2026-12-08T13:11:10.496Z"
     },
     "ios": {
       "title": "Between, Couples Love Tracker",
@@ -140,27 +136,26 @@
       },
       "installs": null,
       "currentVersion": "5.16.01",
-      "collectedAt": "2026-12-08T10:39:31.952Z"
+      "collectedAt": "2026-12-08T13:11:15.755Z"
     }
   },
   "com.encore.candleapp": {
     "title": "Candle: Couples & Relationship",
     "play": {
-      "appId": "com.encore.candleapp",
       "title": "Candle: Couples & Relationship",
-      "score": 4.7352943,
-      "ratings": 13267,
+      "score": 4.737864,
+      "ratings": 13360,
       "reviews": 24,
       "histogram": {
-        "1": 457,
+        "1": 458,
         "2": 0,
         "3": 196,
-        "4": 849,
-        "5": 11567
+        "4": 851,
+        "5": 11657
       },
       "installs": "500.000+",
       "currentVersion": "2.0.1",
-      "collectedAt": "2026-11-27T13:29:25.135Z"
+      "collectedAt": "2026-12-08T13:11:19.315Z"
     },
     "ios": {
       "title": "Candle: Couples & Relationship",
@@ -176,27 +171,26 @@
       },
       "installs": null,
       "currentVersion": "2.0.2",
-      "collectedAt": "2026-12-08T10:40:22.767Z"
+      "collectedAt": "2026-12-08T13:11:20.697Z"
     }
   },
   "com.nemlys.app": {
     "title": "Everlove: jogo para casais",
     "play": {
-      "appId": "com.nemlys.app",
       "title": "Everlove: jogo para casais",
-      "score": 4.5841584,
-      "ratings": 3560,
+      "score": 4.58,
+      "ratings": 3608,
       "reviews": 42,
       "histogram": {
-        "1": 65,
+        "1": 72,
         "2": 176,
         "3": 32,
-        "4": 593,
-        "5": 2673
+        "4": 608,
+        "5": 2704
       },
       "installs": "100.000+",
       "currentVersion": "5.4.9",
-      "collectedAt": "2026-11-27T13:29:26.291Z"
+      "collectedAt": "2026-12-08T13:11:21.948Z"
     },
     "ios": {
       "title": "Everlove: jogo para casais",
@@ -212,27 +206,26 @@
       },
       "installs": null,
       "currentVersion": "5.4.9",
-      "collectedAt": "2026-12-08T10:40:53.626Z"
+      "collectedAt": "2026-12-08T13:11:23.287Z"
     }
   },
   "com.tinder": {
     "title": "Tinder: encontros e amizades",
     "play": {
-      "appId": "com.tinder",
       "title": "Tinder: encontros e amizades",
-      "score": 4.689038,
-      "ratings": 9332177,
-      "reviews": 337233,
+      "score": 4.6918883,
+      "ratings": 9351922,
+      "reviews": 337217,
       "histogram": {
-        "1": 363839,
-        "2": 79941,
-        "3": 202597,
-        "4": 801556,
-        "5": 7884230
+        "1": 359783,
+        "2": 79283,
+        "3": 201277,
+        "4": 801887,
+        "5": 7909685
       },
       "installs": "500.000.000+",
-      "currentVersion": "17.44.0",
-      "collectedAt": "2026-11-27T13:29:27.419Z"
+      "currentVersion": "17.46.1",
+      "collectedAt": "2026-12-08T13:11:24.626Z"
     },
     "ios": {
       "title": "Tinder - app de relacionamento",
@@ -248,27 +241,26 @@
       },
       "installs": null,
       "currentVersion": "17.47.0",
-      "collectedAt": "2026-12-08T10:41:32.860Z"
+      "collectedAt": "2026-12-08T13:11:41.461Z"
     }
   },
   "com.bumble.app": {
     "title": "Bumble: app de relacionamento",
     "play": {
-      "appId": "com.bumble.app",
       "title": "Bumble: app de relacionamento",
-      "score": 4.452256,
-      "ratings": 1649034,
-      "reviews": 10449,
+      "score": 4.446289,
+      "ratings": 1653524,
+      "reviews": 10484,
       "histogram": {
-        "1": 131032,
-        "2": 30906,
-        "3": 69201,
-        "4": 147931,
-        "5": 1269926
+        "1": 133664,
+        "2": 31925,
+        "3": 69064,
+        "4": 146931,
+        "5": 1271885
       },
       "installs": "100.000.000+",
-      "currentVersion": "5.493.1",
-      "collectedAt": "2026-11-27T13:29:28.463Z"
+      "currentVersion": "5.495.0",
+      "collectedAt": "2026-12-08T13:11:54.075Z"
     },
     "ios": {
       "title": "Bumble: App de Relacionamento",
@@ -284,7 +276,7 @@
       },
       "installs": null,
       "currentVersion": "5.491.0",
-      "collectedAt": "2026-12-08T10:41:50.404Z"
+      "collectedAt": "2026-12-08T13:12:11.332Z"
     }
   }
 }

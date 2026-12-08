@@ -13,7 +13,7 @@
  *
  *   helpers internos:
  *     toFloat32Bytes()      usado por insertChunks() e searchByVector()
- *     l2DistanceToCosine()  usado por searchByVector()
+ *     (similaridade: vec_distance_cosine() do sqlite-vec, direto no SQL)
  * ===========================================================================
  *
  * POR QUE sqlite-vec E NAO pgvector/Qdrant:
@@ -27,6 +27,7 @@
  *   e durabilidade de servidor — nao antes."
  */
 
+import { semAcento } from './termos.ts';
 import { DatabaseSync } from 'node:sqlite';
 import * as sqliteVec from 'sqlite-vec';
 import { DB_PATH, type Store } from './config.ts';
@@ -54,7 +55,7 @@ export interface RetrievedChunk {
   date: string;
   appVersion: string | null;
   distance: number;     // distancia L2 que o sqlite-vec devolveu
-  similarity: number;   // cosine derivado da L2 (0..1) — ver l2DistanceToCosine()
+  similarity: number;   // cosine (0..1), calculado no SQL com vec_distance_cosine()
 }
 
 // ---------------------------------------------------------------------------
@@ -70,22 +71,8 @@ function toFloat32Bytes(vec: number[]): Uint8Array {
   return new Uint8Array(new Float32Array(vec).buffer);
 }
 
-/**
- * Converte distancia L2 em similaridade cosine.
- *
- * A MATEMATICA (pergunta provavel de entrevista):
- *   Para vetores de norma 1:  |a-b|² = |a|² + |b|² - 2·a·b = 2 - 2·cos
- *   Logo:  cos = 1 - L2²/2
- *
- * O Ollama ja devolve vetores normalizados (medimos: norma = 1.0000), entao a
- * identidade vale e o RANKING por L2 é IDENTICO ao ranking por cosine.
- * Resultado: ganhamos busca por cosine sem configurar metrica no indice.
- *
- * Se trocar de modelo de embedding, CONFIRA a norma antes de confiar nisso.
- */
-function l2DistanceToCosine(distance: number): number {
-  return 1 - (distance * distance) / 2;
-}
+// (Antes a busca usava KNN por L2 e convertia aqui; hoje o SQL calcula o
+// cosseno direto com vec_distance_cosine. Ver similaridades().)
 
 // ---------------------------------------------------------------------------
 // ABERTURA / SCHEMA
@@ -222,85 +209,115 @@ export function insertChunks(db: DatabaseSync, rows: ChunkRow[]): number {
 // BUSCA
 // ---------------------------------------------------------------------------
 
+type Filtros = {
+  minSimilarity?: number; minScore?: number; maxScore?: number; appId?: string; store?: Store;
+  appIds?: string[];   // categoria: qualquer um destes apps
+};
+
+/** WHERE de metadado: roda ANTES do calculo de similaridade (pre-filter). */
+function whereDeFiltros(filters: Filtros): { sql: string; params: (string | number)[] } {
+  const partes: string[] = [];
+  const params: (string | number)[] = [];
+  if (filters.appId) { partes.push('m.app_id = ?'); params.push(filters.appId); }
+  if (filters.appIds?.length) {
+    partes.push(`m.app_id IN (${filters.appIds.map(() => '?').join(',')})`);
+    params.push(...filters.appIds);
+  }
+  if (filters.store) { partes.push('m.store = ?'); params.push(filters.store); }
+  if (filters.minScore !== undefined) { partes.push('m.score >= ?'); params.push(filters.minScore); }
+  if (filters.maxScore !== undefined) { partes.push('m.score <= ?'); params.push(filters.maxScore); }
+  return { sql: partes.length ? `WHERE ${partes.join(' AND ')}` : '', params };
+}
+
 /**
- * Busca KNN: os topK chunks mais proximos do vetor da pergunta.
+ * Busca EXATA: similaridade de cosseno contra cada chunk que passa no filtro.
  *
- * `embedding MATCH ?` é a sintaxe do sqlite-vec que dispara o indice vetorial.
- * `ORDER BY distance LIMIT ?` define o top-K.
+ * HISTORICO: comecou como KNN do vec0 (`embedding MATCH ?`) com POST-FILTER:
+ * buscava topK * fator, filtrava app/loja/nota em JS, cortava em topK. Com
+ * filtro apertado sobrava menos que topK (medido: categoria + nota baixa
+ * devolvia 1 review onde havia 3), e o fator foi crescendo (5, 15, 25).
  *
- * SOBRE FILTRO DE METADADO (pre-filter vs post-filter):
- *   O caminho honesto num indice vetorial é PRE-FILTRAR (reduzir o candidato
- *   antes do KNN), mas vec0 nao aceita WHERE arbitrario de tabela externa.
- *   Entao aqui fazemos POST-FILTER: buscamos topK * overFetchFactor, filtramos em JS,
- *   cortamos em topK.
- *   Custo: se o filtro é muito restritivo, pode sobrar menos de topK resultado.
- *   É o trade-off classico, e é exatamente o motivo pelo qual pgvector/Qdrant
- *   existem — eles fazem pre-filter de verdade.
+ * Com ~15 mil chunks, varrer tudo custa poucos ms (medido: 2 ms com 1,7 mil),
+ * entao trocamos o indice aproximado por scan exato com PRE-FILTER: o WHERE
+ * de metadado corta os candidatos antes, e nenhum resultado valido se perde.
+ * Na casa das centenas de milhares de vetores isso volta a ser problema, e
+ * ai o caminho é um banco com pre-filter no indice (pgvector, Qdrant).
  */
+function similaridades(db: DatabaseSync, questionVector: number[], filters: Filtros) {
+  const { sql, params } = whereDeFiltros(filters);
+  return db.prepare(`
+    SELECT m.rowid AS rowid, m.review_id, m.chunk_index, m.text, m.score, m.date, m.app_version,
+           m.app_id, m.store, 1 - vec_distance_cosine(c.embedding, ?) AS similarity
+    FROM meta m
+    JOIN chunks c ON c.rowid = m.rowid
+    ${sql}
+    ORDER BY similarity DESC
+  `).all(toFloat32Bytes(questionVector), ...params) as any[];
+}
+
 export function searchByVector(
   db: DatabaseSync,
   questionVector: number[],
   topK: number,
-  filters: {
-    minSimilarity?: number; minScore?: number; maxScore?: number; appId?: string; store?: Store;
-    appIds?: string[];   // categoria: qualquer um destes apps
-  } = {},
+  filters: Filtros & { maxPerApp?: number } = {},
 ): RetrievedChunk[] {
-  // Quanto mais restritivo o filtro, mais candidatos precisamos buscar antes
-  // de filtrar. Filtrar por UM app entre 8 exige buscar bem mais fundo.
-  // Filtrar por UM app entre 8, nas duas lojas, ja exige buscar fundo; app E
-  // loja juntos cortam pra 1/16 do corpus.
-  const hasMetadataFilter =
-    filters.minScore || filters.maxScore || filters.appId || filters.store || filters.appIds;
-  // Categoria + nota baixa corta muito: os apps de casais tem poucos reviews
-  // negativos. Medido: fator 5 devolvia 1 review onde havia 3 validos.
-  const overFetchFactor =
-    filters.appId && filters.store ? 25 : filters.appId || filters.appIds ? 15 : hasMetadataFilter ? 5 : 1;
-
-  // GOTCHA REAL do sqlite-vec: o LIMIT precisa estar na MESMA consulta do
-  // `MATCH`, sem JOIN no meio. Com JOIN direto o motor nao reconhece o limite
-  // e devolve: "A LIMIT or 'k = ?' constraint is required on vec0 knn queries."
-  // Solucao: KNN isolado numa CTE, JOIN depois. A CTE é o retrieval; o JOIN é
-  // so hidratacao de metadado.
-  const rows = db.prepare(`
-    WITH knn AS (
-      SELECT rowid, distance
-      FROM chunks
-      WHERE embedding MATCH ?
-      ORDER BY distance
-      LIMIT ?
-    )
-    SELECT knn.rowid AS rowid, knn.distance AS distance,
-           m.review_id, m.chunk_index, m.text, m.score, m.date, m.app_version, m.app_id, m.store
-    FROM knn
-    JOIN meta m ON m.rowid = knn.rowid
-    ORDER BY knn.distance
-  `).all(toFloat32Bytes(questionVector), BigInt(topK * overFetchFactor)) as any[];
-
-  let retrieved: RetrievedChunk[] = rows.map((row) => ({
-    rowid: Number(row.rowid),
-    appId: row.app_id,
-    store: row.store,
-    reviewId: row.review_id,
-    chunkIndex: Number(row.chunk_index),
-    text: row.text,
-    score: Number(row.score),
-    date: row.date,
-    appVersion: row.app_version,
-    distance: row.distance,
-    similarity: l2DistanceToCosine(row.distance),
-  }));
-
-  if (filters.appId) retrieved = retrieved.filter((chunk) => chunk.appId === filters.appId);
-  if (filters.store) retrieved = retrieved.filter((chunk) => chunk.store === filters.store);
-  if (filters.appIds) retrieved = retrieved.filter((chunk) => filters.appIds!.includes(chunk.appId));
-  if (filters.minScore !== undefined) retrieved = retrieved.filter((chunk) => chunk.score >= filters.minScore!);
-  if (filters.maxScore !== undefined) retrieved = retrieved.filter((chunk) => chunk.score <= filters.maxScore!);
-  if (filters.minSimilarity !== undefined) {
-    retrieved = retrieved.filter((chunk) => chunk.similarity >= filters.minSimilarity!);
+  const porApp = new Map<string, number>();
+  const vistos = new Set<string>();
+  const out: RetrievedChunk[] = [];
+  for (const row of similaridades(db, questionVector, filters)) {
+    if (filters.minSimilarity !== undefined && row.similarity < filters.minSimilarity) break; // ordenado
+    if (vistos.has(row.review_id)) continue; // dois chunks do mesmo review: fica o melhor
+    // Diversidade: sem app_id, um app barulhento (Tinder) nao ocupa o top-K inteiro.
+    const n = porApp.get(row.app_id) ?? 0;
+    if (filters.maxPerApp && n >= filters.maxPerApp) continue;
+    porApp.set(row.app_id, n + 1);
+    vistos.add(row.review_id);
+    out.push({
+      rowid: Number(row.rowid),
+      appId: row.app_id,
+      store: row.store,
+      reviewId: row.review_id,
+      chunkIndex: Number(row.chunk_index),
+      text: row.text,
+      score: Number(row.score),
+      date: row.date,
+      appVersion: row.app_version,
+      distance: 1 - row.similarity,
+      similarity: row.similarity,
+    });
+    if (out.length >= topK) break;
   }
+  return out;
+}
 
-  return retrieved.slice(0, topK);
+/**
+ * Quantos reviews de CADA app e loja falam do tema: todo review com algum
+ * chunk acima do limite de similaridade conta. É o numero que a busca top-K
+ * nao da: "Love8 3, Couple2 2" era so o que coube no top-K, nao o tamanho do
+ * problema. O denominador é o total de reviews do app naquela loja.
+ */
+export function countByTopic(
+  db: DatabaseSync, questionVector: number[], minSimilarity: number, filters: Filtros = {},
+  termos: RegExp | null = null, // contagem hibrida: ver termos.ts
+) {
+  const achados = new Map<string, Set<string>>(); // "app|loja" -> review_ids
+  for (const row of similaridades(db, questionVector, filters)) {
+    if (row.similarity < minSimilarity) break;
+    if (termos && !termos.test(semAcento(row.text))) continue;
+    const chave = `${row.app_id}|${row.store}`;
+    if (!achados.has(chave)) achados.set(chave, new Set());
+    achados.get(chave)!.add(row.review_id);
+  }
+  return statsByApp(db)
+    .filter((s) => (!filters.store || s.store === filters.store) &&
+      (!filters.appId || s.app_id === filters.appId) &&
+      (!filters.appIds?.length || filters.appIds.includes(s.app_id)))
+    .map((s) => ({
+      appId: s.app_id as string,
+      store: s.store as Store,
+      total: Number(s.reviews),
+      matches: achados.get(`${s.app_id}|${s.store}`)?.size ?? 0,
+    }));
 }
 
 /** Contagem de reviews e notas POR APP E POR LOJA — base das perguntas comparativas. */

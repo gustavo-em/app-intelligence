@@ -23,9 +23,12 @@ import { CreateMLCEngine, hasModelInCache, prebuiltAppConfig } from 'https://esm
 
 const MCP_URL = '/public/mcp';
 const MAX_ITERACOES = 5;          // teto do agent loop: modelo confuso nao vira loop infinito
-const MAX_CHARS_RESULTADO = 1600; // a janela de contexto é pequena; resultado grande expulsa a pergunta
+const MAX_CHARS_RESULTADO = 2400; // a janela de contexto é pequena; resultado grande expulsa a pergunta
 const CONTEXTO = 8192;            // tokens; o padrao do WebLLM pra Qwen2.5 é 4096
-const TOP_K_MAX = 6;              // mais reviews = mais tokens de entrada = resposta mais lenta na GPU do visitante
+// Temperatura do modelo. 0.2 por padrao; ?temperatura=0.7 na URL troca (usado
+// pela avaliacao em evals/llm.md, que mede o efeito nas chamadas e citacoes).
+let temperatura = Number(new URLSearchParams(location.search).get('temperatura') ?? 0.2);
+const TOP_K_MAX = 8;              // mais reviews = mais tokens de entrada = resposta mais lenta na GPU do visitante
 
 const $ = (sel) => document.querySelector(sel);
 const el = {
@@ -148,6 +151,10 @@ function descreverChamada(item) {
     if (item.erro) return `${base} · falhou`;
     const n = lerFontes(item.resultado).length;
     return `${base} · ${n ? `${n} review(s)` : 'nenhum parecido o bastante'}`;
+  }
+  if (item.nome === 'count_reviews_by_topic') {
+    const n = item.ms == null || item.erro ? null : lerContagem(item.resultado).reduce((soma, l) => soma + l.matches, 0);
+    return `Contou na base inteira os reviews parecidos com “${a.query ?? ''}”` + (n == null ? '' : ` · ${n} review(s)`);
   }
   if (item.nome === 'get_app_overview') return 'Leu os números da base (contagens e % de negativos por app e loja)';
   if (item.nome === 'get_review_by_id') return 'Abriu um review completo';
@@ -394,7 +401,7 @@ For each function call, return a json object with function name and arguments wi
 # Regras
 1. Antes de responder, chame as ferramentas para buscar evidência. Não responda de memória.
 2. RESPONDA SOMENTE COM O QUE AS FERRAMENTAS DEVOLVERAM. Cada review chega como uma fonte numerada, por exemplo [F3]. Cada ponto da resposta tem que dizer o que está escrito numa fonte e terminar com o número dela entre colchetes. Não acrescente problemas, causas, números ou sugestões que não estejam escritos nas fontes.
-3. Para contagens, médias, proporções ou comparação numérica, use get_app_overview. Nunca conte reviews de search_reviews.
+3. Para contagens, médias, proporções ou comparação numérica, use get_app_overview (números gerais) ou count_reviews_by_topic (quantos reviews de cada app falam de um tema). Nunca conte reviews de search_reviews.
 4. Para comparar apps ou lojas, chame search_reviews uma vez para cada app ou loja.
 5. Em search_reviews: o nome do app vai em app_id (nunca dentro de query), "iPhone"/"iOS" vira store "ios" e "Android" vira store "play". A query é o tema, em português.
 6. Cite sempre pela fonte: [F1], [F2]. Nunca invente um número de fonte.
@@ -536,9 +543,10 @@ async function perguntar(pergunta, { jaMostrada = false } = {}) {
   const bolha = adicionarMensagem('assistente', '<span class="pensando">pensando…</span>');
   const passos = [];
   // Tudo que as tools devolveram nesta pergunta: e a UNICA base aceita pra resposta.
-  const ctx = { ids: new Set(), fontes: [], overview: false };
+  const ctx = { ids: new Set(), fontes: [], overview: false, contagem: null, analise: null };
   const inicio = performance.now();
   const analise = analisarPergunta(pergunta);
+  ctx.analise = analise;
   let descartadas = 0;
 
   // Conversa desta pergunta: system + ultimas 2 trocas + pergunta atual.
@@ -601,7 +609,7 @@ async function perguntar(pergunta, { jaMostrada = false } = {}) {
 
     // Rodou tudo e nao veio nenhuma fonte: o app faz UMA busca de seguranca
     // (frase de usuario + filtros da pergunta) e o modelo responde em cima dela.
-    if (!ctx.fontes.length && !ctx.overview) {
+    if (!ctx.fontes.length && !ctx.overview && !ctx.contagem) {
       const extras = buscaDeSeguranca(pergunta, analise);
       const retornos = [];
       for (const chamada of extras) {
@@ -624,7 +632,7 @@ async function perguntar(pergunta, { jaMostrada = false } = {}) {
     // o modelo escreveu nao tem de onde ter vindo. Medido: o 3B recebeu "nenhum
     // review passou da similaridade minima" e respondeu "sincronizacao lenta"
     // com dois ids inventados. Aqui o texto dele é descartado.
-    const semEvidencia = !ctx.fontes.length && !ctx.overview && !ctx.ids.size;
+    const semEvidencia = !ctx.fontes.length && !ctx.overview && !ctx.contagem && !ctx.ids.size;
     if (semEvidencia) {
       final = 'Não encontrei reviews sobre isso na base: nenhuma busca trouxe um review acima do limite de ' +
         'similaridade. A base tem reviews de 8 apps de casais e de namoro; tente descrever o problema com as ' +
@@ -636,6 +644,14 @@ async function perguntar(pergunta, { jaMostrada = false } = {}) {
     inserirExemplos(bolha, ctx);
     adicionarFontes(bolha, numeros, ctx);
     if (!semEvidencia) await adicionarGraficos(bolha, ctx);
+    // Resultado estruturado da ultima pergunta: e o que a avaliacao automatica le.
+    window.__ultimaResposta = {
+      pergunta, temperatura, segundos: Number(segundos), descartadas, semEvidencia, texto: final,
+      chamadas: rastro.map((i) => ({ nome: i.nome, args: i.args })),
+      fontes: ctx.fontes.length,
+      citadas: bolha.querySelectorAll('.exemplos .exemplo').length,
+      inventadas: bolha.querySelectorAll('.cita.inventada').length,
+    };
     renderizarBastidores(bolha, rastro, segundos, [
       ...(descartadas ? [`${descartadas} resposta(s) sem evidência descartada(s)`] : []),
       ...(semEvidencia ? ['resposta da IA descartada: nenhuma fonte'] : []),
@@ -679,7 +695,7 @@ function buscaDeSeguranca(pergunta, analise) {
 async function gerar(mensagens, bolha, passos) {
   const stream = await engine.chat.completions.create({
     messages: mensagens,
-    temperature: 0.2,
+    temperature: temperatura,
     max_tokens: 700,
     stream: true,
   });
@@ -761,12 +777,17 @@ async function executar(chamada, passos, ctx, analise) {
       ctx.fontes.push(f);
       ctx.ids.add(f.id);
       f.n = ctx.fontes.length;
-      return `[F${f.n}] ${f.app} · ${f.loja} · nota ${f.nota}/5\n${f.texto.slice(0, 320)}`;
+      return `[F${f.n}] ${f.app} · ${f.loja} · nota ${f.nota}/5\n${f.texto.slice(0, 240)}`;
     });
     let corpo = '';
     for (const b of blocos) if ((corpo + b).length < MAX_CHARS_RESULTADO) corpo += `${b}\n\n`;
-    return `<tool_response>\n${corpo.trim()}\n</tool_response>`;
+    // As fontes mostram O QUE dizem; o tamanho do tema vem da contagem na base
+    // inteira, feita pelo app (nao pelo modelo) na primeira busca que achou algo.
+    const tamanho = ctx.contagem ? '' : await contarTema(args, ctx);
+    return `<tool_response>\n${corpo.trim()}${tamanho}\n</tool_response>`;
   }
+
+  if (tool.name === 'count_reviews_by_topic') ctx.contagem ??= lerContagem(texto);
 
   if (tool.name === 'get_app_overview') ctx.overview = true;
   for (const m of texto.matchAll(/review_id:? (\S+)/g)) ctx.ids.add(m[1]);
@@ -774,6 +795,45 @@ async function executar(chamada, passos, ctx, analise) {
   const limite = tool.name === 'get_app_overview' ? MAX_CHARS_RESULTADO * 3 : MAX_CHARS_RESULTADO;
   const cortado = texto.length > limite ? `${texto.slice(0, limite)}\n[resultado cortado]` : texto;
   return `<tool_response>\n${cortado}\n</tool_response>`;
+}
+
+/**
+ * Conta o tema na base inteira com os mesmos filtros da busca. Medido: a busca
+ * top-K mostrava "Love8 3, Couple2 2", que é so o que coube no top-K e parecia
+ * ser o tamanho da reclamacao. A contagem diz quantos reviews de cada app falam
+ * disso, sobre o total do app.
+ */
+async function contarTema(argsBusca, ctx) {
+  const args = { query: argsBusca.query };
+  for (const k of ['categoria', 'store', 'max_score']) if (argsBusca[k] !== undefined) args[k] = argsBusca[k];
+  const fim = registrarChamada('count_reviews_by_topic', args);
+  try {
+    const texto = await mcp.callTool('count_reviews_by_topic', args);
+    fim(texto);
+    ctx.contagem = lerContagem(texto);
+    const relevantes = filtrarApps(ctx.contagem, ctx).filter((l) => l.matches > 0).slice(0, 8);
+    if (!relevantes.length) return '';
+    return '\n\nTAMANHO DO TEMA NA BASE INTEIRA (contagem exata, não use as fontes para contar):\n' +
+      relevantes.map((l) => `${l.app} · ${l.loja}: ${l.matches} de ${l.total} reviews (${l.pct}%)`).join('\n');
+  } catch (err) {
+    fim(err.message, { erro: true });
+    return '';
+  }
+}
+
+/** "  Love8 (ltd.love8...) [App Store]: 34 de 500 reviews (7%)" */
+function lerContagem(texto) {
+  const nomes = new Map(mapaDeApps().map(([nome, id]) => [id, nome]));
+  const re = /^ {2}.+? \(([a-z0-9_.]+)\) \[(App Store|Google Play)\]: (\d+) de (\d+) reviews \((\d+)%\)$/gm;
+  return [...texto.matchAll(re)].map((m) => ({
+    id: m[1], app: nomes.get(m[1]) ?? m[1], loja: m[2], matches: Number(m[3]), total: Number(m[4]), pct: Number(m[5]),
+  }));
+}
+
+/** Se a pergunta citou apps, o grafico e o modelo veem so esses. */
+function filtrarApps(linhas, ctx) {
+  const citados = new Set((ctx.analise?.apps ?? []).map(([, id]) => id));
+  return citados.size ? linhas.filter((l) => citados.has(l.id)) : linhas;
 }
 
 /**
@@ -974,13 +1034,26 @@ function carregarChartJs() {
 async function adicionarGraficos(bolha, ctx) {
   if (!ctx.fontes.length) return;
   const idPorNome = new Map(mapaDeApps().map(([nome, id]) => [nome, id]));
-  const contagem = new Map(); // app -> { 'App Store': n, 'Google Play': n }
-  for (const f of ctx.fontes) {
-    if (!contagem.has(f.app)) contagem.set(f.app, { 'App Store': 0, 'Google Play': 0 });
-    contagem.get(f.app)[f.loja]++;
+  // app -> { 'App Store': {matches, total, pct}, 'Google Play': {...} }
+  // Fonte principal: a contagem na base INTEIRA (count_reviews_by_topic). Se
+  // ela falhou, cai pro que a busca trouxe, e o titulo do grafico diz isso.
+  const contagem = new Map();
+  const daBase = Boolean(ctx.contagem?.length);
+  const vazio = () => ({ 'App Store': { matches: 0, total: 0, pct: 0 }, 'Google Play': { matches: 0, total: 0, pct: 0 } });
+  if (daBase) {
+    for (const l of filtrarApps(ctx.contagem, ctx)) {
+      if (!contagem.has(l.app)) contagem.set(l.app, vazio());
+      contagem.get(l.app)[l.loja] = { matches: l.matches, total: l.total, pct: l.pct };
+    }
+  } else {
+    for (const f of ctx.fontes) {
+      if (!contagem.has(f.app)) contagem.set(f.app, vazio());
+      contagem.get(f.app)[f.loja].matches++;
+    }
   }
-  const linhas = [...contagem].sort((a, b) =>
-    (b[1]['App Store'] + b[1]['Google Play']) - (a[1]['App Store'] + a[1]['Google Play']));
+  const soma = (c) => c['App Store'].matches + c['Google Play'].matches;
+  const linhas = [...contagem].filter(([, c]) => soma(c) > 0).sort((a, b) => soma(b[1]) - soma(a[1])).slice(0, 8);
+  if (!linhas.length) return;
   const apps = linhas.map(([app]) => app);
   const [base, Chart] = await Promise.all([carregarNumerosDaBase(), carregarChartJs().catch(() => null)]);
   const naBase = (app, loja) => base.get(idPorNome.get(app))?.[loja];
@@ -991,6 +1064,7 @@ async function adicionarGraficos(bolha, ctx) {
   const legenda = '<div class="legenda"><span class="loja ios">App Store</span><span class="loja play">Google Play</span></div>';
   const altura = 24 + apps.length * 44;
 
+  const celulaTema = (n) => (daBase ? (n.total ? `${n.matches} de ${n.total} (${n.pct}%)` : '—') : String(n.matches));
   const celulaBase = (app, loja) => {
     const n = naBase(app, loja);
     return n ? `${n.negativos} de ${n.reviews} (${n.pct}%)` : '—';
@@ -999,8 +1073,8 @@ async function adicionarGraficos(bolha, ctx) {
   div.className = 'graficos';
   div.innerHTML = `
     <figure class="grafico">
-      <h3>Onde o tema apareceu</h3>
-      <p class="sub">Reviews que a busca trouxe para esta pergunta</p>
+      <h3>Quantos reviews falam disso</h3>
+      <p class="sub">${daBase ? '% dos reviews de cada app que falam do tema, na base inteira' : 'Reviews que a busca trouxe para esta pergunta'}</p>
       ${legenda}<div class="tela" style="height:${altura}px"><canvas aria-label="Reviews encontrados por app e loja"></canvas></div>
     </figure>
     <figure class="grafico">
@@ -1011,11 +1085,11 @@ async function adicionarGraficos(bolha, ctx) {
     <details class="tabela-graficos">
       <summary>Ver os números em tabela</summary>
       <table>
-        <thead><tr><th>App</th><th>Nesta busca: App Store</th><th>Google Play</th><th>Negativos na base: App Store</th><th>Google Play</th></tr></thead>
-        <tbody>${linhas.map(([app, c]) => `<tr><td>${escapar(app)}</td><td>${c['App Store']}</td><td>${c['Google Play']}</td>
+        <thead><tr><th>App</th><th>Falam do tema: App Store</th><th>Google Play</th><th>Negativos na base: App Store</th><th>Google Play</th></tr></thead>
+        <tbody>${linhas.map(([app, c]) => `<tr><td>${escapar(app)}</td><td>${celulaTema(c['App Store'])}</td><td>${celulaTema(c['Google Play'])}</td>
           <td>${celulaBase(app, 'App Store')}</td><td>${celulaBase(app, 'Google Play')}</td></tr>`).join('')}</tbody>
       </table>
-      <p>"Nesta busca" conta só os reviews que a busca semântica trouxe (até ${TOP_K_MAX} por busca), não todos os reviews do tema.</p>
+      <p>"Falam do tema": reviews parecidos com a busca (similaridade) que também usam alguma palavra do tema. É aproximado: serve para comparar apps entre si.</p>
     </details>`;
   bolha.append(div);
 
@@ -1046,11 +1120,17 @@ async function adicionarGraficos(bolha, ctx) {
     type: 'bar',
     data: {
       labels: apps,
-      datasets: lojas.map(([loja, c]) => ({ label: loja, backgroundColor: c, data: apps.map((app) => contagem.get(app)[loja]) })),
+      datasets: lojas.map(([loja, c]) => ({
+        label: loja, backgroundColor: c,
+        data: apps.map((app) => { const n = contagem.get(app)[loja]; return daBase ? (n.total ? n.pct : null) : n.matches; }),
+      })),
     },
     options: opcoes(
-      { beginAtZero: true, ticks: { stepSize: 1, precision: 0 } },
-      (c) => ` ${c.dataset.label}: ${c.raw} review(s)`,
+      daBase ? { beginAtZero: true, suggestedMax: 10, ticks: { callback: (v) => `${v}%` } } : { beginAtZero: true, ticks: { stepSize: 1, precision: 0 } },
+      (c) => {
+        const n = contagem.get(c.label)[c.dataset.label];
+        return daBase ? ` ${c.dataset.label}: ${n.matches} de ${n.total} reviews (${n.pct}%)` : ` ${c.dataset.label}: ${n.matches} review(s)`;
+      },
     ),
   });
   new Chart(tela2, {
@@ -1118,6 +1198,15 @@ el.mensagens.addEventListener('click', (e) => {
   const cita = e.target.closest('.exemplo');
   if (cita) abrirReview(cita.dataset.review);
 });
+
+// Gancho pra avaliacao automatica (evals/): pergunta, le o resultado, zera o historico.
+window.__app = {
+  perguntar: (p) => perguntar(p),
+  pronto: () => Boolean(engine && tools.length && !ocupado),
+  ocupado: () => ocupado,
+  limparHistorico: () => { historico = []; },
+  setTemperatura: (t) => { temperatura = t; },
+};
 
 conectarMcp();
 prepararModelo();

@@ -23,7 +23,7 @@ Claude:  -> search_reviews(query="subscription charges and refunds", store="ios"
    and @handles typed by users, and a usefulness flag for one-word reviews.
 3. **Indexes** them as vectors in a local SQLite file (`sqlite-vec`), using a
    multilingual embedding model that runs inside the Node process.
-4. **Serves** three tools over MCP, both locally (stdio) and remotely
+4. **Serves** four tools over MCP, both locally (stdio) and remotely
    (Streamable HTTP with a bearer token).
 5. **Ships a web chat** where the language model runs in the visitor's browser
    (WebLLM on WebGPU) and calls the same MCP server. No LLM runs on the server,
@@ -71,6 +71,7 @@ in Portuguese, but any client model can ask and answer in English.
 |---|---|---|
 | `search_reviews` | *What* users talk about: complaints, feature requests, bugs | Semantic search with filters for app, store (`play` / `ios`) and star rating, plus a similarity threshold |
 | `get_app_overview` | *How much*: review counts, average rating, negative vs positive, per app and per store, next to each store's global rating | Deterministic SQL, no model involved |
+| `count_reviews_by_topic` | *How big* a topic is per app and store: how many reviews talk about it, out of how many | Similarity over the whole dataset plus a keyword check, counted in code |
 | `get_review_by_id` | The full text of a cited review | Exact lookup, so every citation can be verified |
 
 ### `search_reviews` parameters
@@ -107,7 +108,7 @@ flowchart LR
   C --> R[(reviews.json<br/>app-meta.json)]
   R --> E[embed.ts<br/>chunking + embeddings]
   E --> V[(vectors.db<br/>SQLite + sqlite-vec)]
-  V --> M[mcp.ts<br/>3 tools]
+  V --> M[mcp.ts<br/>4 tools]
   M -->|stdio| CC[Claude Code, local]
   M --> H[http.ts<br/>Streamable HTTP + bearer token]
   H -->|HTTPS| RC[Remote MCP clients]
@@ -137,22 +138,25 @@ December 2026:
 
 | App | Google Play | App Store |
 |---|---:|---:|
-| Bumble | 117 | 143 |
-| Tinder | 80 | 134 |
-| Between | 103 | 94 |
-| Love8 | 97 | 49 |
-| Couple2 | 72 | 51 |
-| Couple Joy | 51 | 33 |
-| Everlove | 23 | 3 |
+| Bumble | 1,199 | 483 |
+| Tinder | 950 | 426 |
+| Couple2 | 719 | 51 |
+| Love8 | 381 | 49 |
+| Between | 199 | 94 |
+| Couple Joy | 53 | 33 |
+| Everlove | 24 | 3 |
 | Candle | 16 | 6 |
 
-1,072 reviews indexed (counts above exclude reviews with fewer than 4 words).
-Small apps have few Portuguese reviews on the App Store, and the numbers show it
-rather than hide it.
+4,686 reviews indexed out of 6,632 collected (reviews with fewer than 4 words
+are dropped). The first version stopped at 150 per app and store, and a search
+returned 2 or 3 reviews per app, too few to compare anything. The collector now
+asks for 1,500: Google Play delivers whatever the app has in Portuguese, and the
+App Store stops at 500 (the cap of Apple's feed). Small apps simply have few
+Portuguese reviews, and the numbers show it rather than hide it.
 
 The sample is skewed on purpose and the server says so: recent reviews lean
 negative. Bumble holds 4.70 stars on the App Store, while the recent reviews in
-the index average 2.22. `get_app_overview` returns both numbers and tells the
+the index average 2.04. `get_app_overview` returns both numbers and tells the
 model not to present the local sample as the app's reputation.
 
 ## Design decisions
@@ -161,10 +165,24 @@ model not to present the local sample as the app's reputation.
   hosting tier has 512 MB of RAM. The quantized MiniLM model (~60 MB) fits; the
   better mpnet model (cosine 0.74 vs 0.64 on a pt/en paraphrase pair) does not.
 - **SQLite + `sqlite-vec` instead of pgvector or Qdrant.** Thousands of vectors,
-  one reader, zero infrastructure. The index ships with the repo (1.7 MB).
-- **Similarity threshold (0.50).** Without one, search always returns top-k
-  results, even for questions the corpus cannot answer. Calibrated by measuring
-  off-topic queries (top hit 0.445) against on-topic ones (0.51 to 0.67).
+  one reader, zero infrastructure. The index ships with the repo (9 MB).
+- **Exact search with pre-filtering instead of the approximate index.** The
+  first version used `sqlite-vec`'s KNN and filtered app, store and stars
+  afterwards, which returned fewer results than asked when the filter was
+  tight (measured: 1 review where 3 matched). With about 5,000 vectors, scoring
+  every row that passes the filter takes a few milliseconds, so the filter runs
+  first and nothing valid is lost. At hundreds of thousands of vectors this
+  goes back to a database with filtered ANN (pgvector, Qdrant).
+- **Thresholds chosen by an evaluation, not by feel.** Search keeps reviews
+  with cosine similarity of at least 0.50 and within 0.20 of the best hit; topic
+  counting uses 0.45 plus a keyword check. See [Evaluation](#evaluation).
+- **Counting is hybrid.** The multilingual MiniLM model puts any complaint close
+  to any other complaint: "o app trava e fecha sozinho" ("the app freezes and
+  closes") had 653 reviews above 0.50, including "nobody wants to talk to me".
+  A review only counts toward a topic if it is similar *and* shares a word stem
+  with the topic. Precision went from 32% to 71% on the evaluation set.
+- **Search diversity.** Without an app filter, no app takes more than a third
+  of the results, so a comparison doesn't come back as eight Tinder reviews.
 - **Read-only tools.** Review text is untrusted input that lands in the model's
   context. If a review contains a prompt injection, the worst it can trigger is
   another search.
@@ -179,6 +197,64 @@ model not to present the local sample as the app's reputation.
   string before treating it as empty.
 - **Model version guard.** The index records which embedding model built it and
   refuses to mix vectors from a different model.
+
+## Evaluation
+
+[`evals/`](evals) holds 51 test questions with an answer key, and three ways to
+use them:
+
+```bash
+npm test                 # rules that must hold (filters, off-topic, counts), node:test
+npm run eval             # similarity thresholds, writes evals/RESULTADOS-similaridade.md
+```
+
+and [`evals/llm-runner.js`](evals/llm-runner.js), pasted into the web chat's
+console, runs 12 of the questions through the in-browser model at several
+temperatures.
+
+Each question carries the query a user would type, the filters the model should
+use, and a regex of what counts as a review *about the topic*. The regex is
+hand-written with synonyms the query doesn't contain ("bloqueado" for
+"banido"), so it doesn't favor the keyword half of the hybrid count. Five
+questions are off-topic (a cake recipe, a car engine) and the right answer is
+nothing.
+
+Search, top 8, over the 46 on-topic and 5 off-topic questions:
+
+| Threshold | Precision@8 | On-topic questions with results | Off-topic questions with results |
+|---:|---:|---:|---:|
+| 0.40 | 59% | 98% | 80% |
+| 0.50 | 61% | 98% | 40% |
+| 0.50, within 0.20 of best | 65% | 98% | 40% |
+| 0.55 | 65% | 96% | 20% |
+| 0.70 | 83% | 59% | 0% |
+
+Topic counting, precision of what was counted:
+
+| Threshold | Similarity only | Hybrid (similarity + word stem) |
+|---:|---:|---:|
+| 0.40 | 27% | 68% |
+| 0.45 | 32% | 71% |
+| 0.50 | 39% | 74% |
+| 0.60 | 57% | 82% |
+
+What the numbers say:
+
+- No single threshold separates on-topic from off-topic. "Meu time perdeu a
+  final do campeonato" (a football final) scores 0.525 against a review about
+  losing matches; "a localização está errada" (a real Bumble complaint) scores
+  0.542. 0.50 keeps the second and lets the first through; the evidence check
+  in the client catches what slips.
+- Some topics are hard for this embedding model whatever the threshold:
+  "golpista pediu dinheiro" (scam asking for money) and "contador de dias de
+  namoro" (days-together counter) return reviews about paying and about dating
+  in general. A larger multilingual model would help; it doesn't fit the 512 MB
+  free tier.
+- The answer key is a regex, so recall is underestimated for broad topics. The
+  tables are for comparing thresholds with each other, not as absolute scores.
+
+The full per-question breakdown is in
+[`evals/RESULTADOS-similaridade.md`](evals/RESULTADOS-similaridade.md).
 
 ## Web chat
 
@@ -212,9 +288,11 @@ call and result.
   anything else is shown struck through as invented.
 ![Charts under an answer: where the topic appeared per store, and the share of negative reviews in the dataset](docs/web-chat-charts.jpg)
 
-- **Charts from tool data, not from the model.** Below each answer, Chart.js
-  draws where the topic appeared in this search (per app and store) and each
-  app's share of 1-2 star reviews in the whole dataset, from
+- **Charts from tool data, not from the model.** After the first search that
+  finds something, the page itself calls `count_reviews_by_topic` with the same
+  query and filters. The model gets that ranking next to the reviews, and
+  Chart.js draws it below the answer (share of each app's reviews that talk
+  about the topic, per store) next to each app's share of 1-2 star reviews from
   `get_app_overview`. A first answer with no tool call is rejected; if a
   question ends with no source at all, the model's text is discarded and the
   page says the reviews don't cover it.

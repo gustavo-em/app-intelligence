@@ -102,8 +102,13 @@ export const IOS_RETRY_MS = 1000;
 export const LANG = process.env.LANG_PLAY ?? 'pt';
 export const COUNTRY = process.env.COUNTRY ?? 'br';
 
-/** Quantos reviews queremos POR APP E POR LOJA. 8 apps x 2 lojas x 150 = ~2400 no corpus. */
-export const TARGET_REVIEWS = Number(process.env.TARGET ?? 150);
+/**
+ * Quantos reviews queremos POR APP E POR LOJA. Era 150: com isso uma busca
+ * trazia 2 ou 3 reviews por app e nao dava pra comparar nada. Com 1500 a Play
+ * entrega o que o app tiver em pt-BR (apps pequenos tem bem menos); a App
+ * Store para em 500 de qualquer jeito (limite do feed da Apple).
+ */
+export const TARGET_REVIEWS = Number(process.env.TARGET ?? 1500);
 
 /**
  * Reviews por pagina.
@@ -115,8 +120,12 @@ export const PAGE_SIZE = 100;
 /** Pausa entre paginas, em ms. Protecao contra throttling da Google. */
 export const SLEEP_MS = 800;
 
-/** Teto de paginas: trava de seguranca contra loop infinito raspando a Google. */
-export const MAX_PAGES = 10;
+/**
+ * Teto de paginas: trava de seguranca contra loop infinito raspando a Google.
+ * A coleta é incremental mas sempre recomeca do review mais novo, entao as
+ * paginas ja vistas contam: sobra margem de 5 alem do necessario pra meta.
+ */
+export const MAX_PAGES = Math.ceil(TARGET_REVIEWS / PAGE_SIZE) + 5;
 
 // ---------------------------------------------------------------------------
 // CHUNKING
@@ -221,6 +230,28 @@ export const TOP_K = Number(process.env.TOP_K ?? 8);
  * obriga a recalibrar.
  */
 export const MIN_SIMILARITY = Number(process.env.MIN_SIM ?? 0.50);
+
+/**
+ * Limite pra CONTAR um review como "fala do tema" (count_reviews_by_topic).
+ * Separado do de cima porque o erro custa diferente: na busca, um review
+ * fraco no fim da lista so ocupa espaco; na contagem, cada falso positivo
+ * infla a porcentagem. Calibrado com evals/ (ver SEARCH_RELATIVE_CUT abaixo).
+ */
+export const COUNT_MIN_SIMILARITY = Number(process.env.COUNT_MIN_SIM ?? 0.45);
+
+/**
+ * Corte relativo da busca: so entram reviews com similaridade >= melhor - X.
+ * Pergunta com um review quase identico (0.95) nao precisa completar o top-K
+ * com reviews a 0.52.
+ *
+ * Calibrado com as 51 perguntas de evals/ (ver evals/RESULTADOS-similaridade.md):
+ *   busca 0.50 sem corte:      precisao@8 61%, 98% das perguntas com resultado, 7,0 reviews
+ *   busca 0.50, melhor - 0.20: precisao@8 65%, 98%, 6,4 reviews   <- escolhido
+ *   busca 0.55, melhor - 0.10: precisao@8 71%, 96%, 4,1 reviews (poucos reviews de novo)
+ *   contagem hibrida 0.45: precisao 71% (so similaridade: 32%); 0.50: 74% mas recall menor
+ * 0.55 na busca perdia "a localizacao esta errada" (Bumble, melhor review 0.542).
+ */
+export const SEARCH_RELATIVE_CUT = Number(process.env.SEARCH_RELATIVE_CUT ?? 0.20);
 
 // ---------------------------------------------------------------------------
 // CAMINHOS

@@ -9,7 +9,9 @@
     "rag": "node src/rag.ts",
     "mcp": "node src/mcp.ts",
     "start": "node src/http.ts",
-    "agent": "node src/agent.ts"
+    "agent": "node src/agent.ts",
+    "test": "node --test evals/mcp.test.ts",
+    "eval": "node evals/similaridade.ts"
   },
   "keywords": [],
   "author": "",

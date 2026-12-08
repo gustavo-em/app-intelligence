@@ -13,6 +13,7 @@
  *     |-- registerTool('search_reviews', ...)
  *     |-- registerTool('get_app_overview', ...)
  *     |-- registerTool('get_review_by_id', ...)
+ *     |-- registerTool('count_reviews_by_topic', ...)
  *     |-- server.connect(new StdioServerTransport())
  *
  *   [em runtime, quando o cliente chama uma tool]
@@ -72,10 +73,11 @@ import { pathToFileURL } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import { readFileSync } from 'node:fs';
-import { openDb, searchByVector, indexStats, statsByApp } from './db.ts';
+import { openDb, searchByVector, countByTopic, indexStats, statsByApp } from './db.ts';
 import { embedQuery } from './embeddings.ts';
+import { regexDoTema } from './termos.ts';
 import {
-  TOP_K, MIN_SIMILARITY, APP_META_JSON, APP_IDS, CATEGORIAS,
+  TOP_K, MIN_SIMILARITY, COUNT_MIN_SIMILARITY, SEARCH_RELATIVE_CUT, APP_META_JSON, APP_IDS, CATEGORIAS,
 } from './config.ts';
 
 // Banco aberto uma vez no boot. Reabrir por chamada custaria carregar a
@@ -98,6 +100,21 @@ function nomesDosApps(): string {
   }).join('; ');
 }
 const APP_NOMES = nomesDosApps();
+
+/**
+ * Tira nome de app da query. Medido na avaliacao com o Qwen2.5 3B: mesmo com
+ * a regra "o app vai em app_id", ele mandou query "Banimento no Tinder". Na
+ * busca isso puxa qualquer review que cite o Tinder; na contagem hibrida o
+ * radical "tinde" casava metade da base. O filtro de app é app_id; a query é
+ * so o tema.
+ */
+const NOMES_NA_QUERY = new RegExp(
+  `\\b(${APP_NOMES.split('; ').map((par) => par.split(' = ')[0]).filter(Boolean)
+    .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\b`, 'gi');
+function soOTema(query: string): string {
+  const limpa = query.replace(NOMES_NA_QUERY, ' ').replace(/\b(no|na|do|da|de|em)\s*$/i, '').replace(/\s+/g, ' ').trim();
+  return limpa || query; // query que era so o nome do app: melhor buscar com ela que com nada
+}
 
 
 /**
@@ -156,12 +173,18 @@ export function buildMcpServer(): McpServer {
                     'Para comparar Android vs iPhone, chame uma vez com cada.'),
       }),
     },
-    async ({ query, top_k, max_score, min_score, app_id, store, categoria }) => {
+    async ({ query: bruta, top_k, max_score, min_score, app_id, store, categoria }) => {
+      const query = soOTema(bruta);
       const questionVector = await embedQuery(query);
-      const retrieved = searchByVector(db, questionVector, top_k ?? TOP_K, {
-        minSimilarity: MIN_SIMILARITY, maxScore: max_score, minScore: min_score, appId: app_id, store,
-        appIds: categoria ? CATEGORIAS[categoria] : undefined,
-      });
+      const k = top_k ?? TOP_K;
+      const appIds = categoria ? CATEGORIAS[categoria] : undefined;
+      // Sem app_id, limite por app: com a base maior, o Tinder sozinho enchia o
+      // top-K e uma pergunta comparativa so via um app.
+      const nApps = app_id ? 1 : (appIds ?? APP_IDS).length;
+      const retrieved = searchByVector(db, questionVector, k, {
+        minSimilarity: MIN_SIMILARITY, maxScore: max_score, minScore: min_score, appId: app_id, store, appIds,
+        maxPerApp: app_id ? undefined : Math.max(2, Math.ceil(k / Math.min(nApps, 3))),
+      }).filter((chunk, _, todos) => chunk.similarity >= todos[0].similarity - SEARCH_RELATIVE_CUT);
 
       if (retrieved.length === 0) {
         return {
@@ -328,6 +351,70 @@ export function buildMcpServer(): McpServer {
                 `versao do app: ${firstRow.app_version ?? "desconhecida"}\nchunks: ${rows.length}\n\n${fullText}`,
         }],
       };
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // TOOL 4 — tamanho do tema por app (semantica + contagem deterministica)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * A busca devolve os K reviews MAIS PARECIDOS, e K é pequeno de proposito
+   * (cabe no contexto do modelo). Medido no chat web: "Love8 3, Couple2 2"
+   * aparecia como se fosse o tamanho da reclamacao, quando era so o que coube
+   * no top-K. Esta tool varre a base inteira e CONTA, por app e loja, quantos
+   * reviews passam do limite de similaridade, com o total ao lado. A contagem é
+   * feita em codigo; o modelo so le o ranking pronto.
+   */
+  server.registerTool(
+    'count_reviews_by_topic',
+    {
+      description:
+        'Conta, na base INTEIRA, quantos reviews de cada app e de cada loja falam de um tema, ' +
+        'com o total de reviews do app e a porcentagem. Use para comparar o TAMANHO de uma ' +
+        'reclamacao ou pedido entre apps ("qual app tem mais reclamacao de X", "X é maior no ' +
+        'Tinder ou no Bumble"). Para ver O QUE os usuarios dizem, use search_reviews.',
+      inputSchema: z.object({
+        query: z.string().describe(
+          'O tema, escrito como um usuario escreveria no review, em portugues, sem nome de app.'),
+        categoria: z.enum(Object.keys(CATEGORIAS) as [string, ...string[]]).optional()
+          .describe('casais = apps para casais; namoro = Tinder e Bumble.'),
+        store: z.enum(['play', 'ios']).optional().describe('play = Google Play, ios = App Store.'),
+        max_score: z.number().int().min(1).max(5).optional()
+          .describe('Conta so reviews com nota menor ou igual a esta. Use 2 para reclamacoes.'),
+      }),
+    },
+    async ({ query: bruta, categoria, store, max_score }) => {
+      const query = soOTema(bruta);
+      const questionVector = await embedQuery(query);
+      const linhas = countByTopic(db, questionVector, COUNT_MIN_SIMILARITY, {
+        store, maxScore: max_score, appIds: categoria ? CATEGORIAS[categoria] : undefined,
+      }, regexDoTema(query));
+      let snaps: Record<string, any> = {};
+      try { snaps = JSON.parse(readFileSync(APP_META_JSON, 'utf8')); } catch { /* sem snapshot */ }
+      const nome = (id: string) => String(snaps[id]?.title ?? snaps[id]?.play?.title ?? id).split(/\s*[:\-—–]\s*/)[0];
+      const loja = (s: string) => (s === 'ios' ? 'App Store' : 'Google Play');
+      const pct = (l: { matches: number; total: number }) => (l.total ? (100 * l.matches) / l.total : 0);
+      const ordenadas = [...linhas].sort((a, b) => pct(b) - pct(a) || b.matches - a.matches);
+      const total = linhas.reduce((soma, l) => soma + l.matches, 0);
+      if (!total) {
+        return { content: [{ type: 'text', text:
+          `Nenhum review passou da similaridade ${COUNT_MIN_SIMILARITY} para "${query}". ` +
+          'Reescreva o tema como um usuario escreveria no review.' }] };
+      }
+      const texto = [
+        `TEMA: "${query}" | similaridade minima ${COUNT_MIN_SIMILARITY} e pelo menos uma palavra do tema no texto` +
+          (max_score ? ` | so reviews com nota <= ${max_score}` : ''),
+        `${total} reviews na base falam disso.`,
+        '',
+        'RANKING — % dos reviews de cada app/loja que falam do tema (do maior pro menor):',
+        ...ordenadas.map((l) =>
+          `  ${nome(l.appId)} (${l.appId}) [${loja(l.store)}]: ${l.matches} de ${l.total} reviews (${Math.round(pct(l))}%)`),
+        '',
+        'O total é TODOS os reviews coletados do app naquela loja (todas as notas). ' +
+        'É contagem por similaridade semantica: aproximada, boa para comparar apps entre si.',
+      ].join('\n');
+      return { content: [{ type: 'text', text: texto }] };
     },
   );
 
