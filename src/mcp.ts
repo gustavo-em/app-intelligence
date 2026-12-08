@@ -113,8 +113,8 @@ export function buildMcpServer(): McpServer {
     'search_reviews',
     {
       description:
-        'Busca semantica em reviews da Google Play Store. Devolve os reviews mais ' +
-        'relevantes para uma pergunta em linguagem natural, com nota, data e versao do app. ' +
+        'Busca semantica em reviews da Google Play e da App Store. Devolve os reviews mais ' +
+        'relevantes para uma pergunta em linguagem natural, com loja, nota, data e versao do app. ' +
         'Use para descobrir sobre O QUE os usuarios falam: reclamacoes, pedidos de feature, bugs. ' +
         'NAO use para contagens ou estatisticas do app inteiro: os resultados sao os mais ' +
         'relevantes da busca, nao uma amostra representativa. Para numeros, use get_app_overview.',
@@ -127,12 +127,15 @@ export function buildMcpServer(): McpServer {
           .describe('Apenas reviews com nota maior ou igual a esta. Use 4 para focar em elogios.'),
         app_id: z.enum(APP_IDS as [string, ...string[]]).optional()
           .describe('Restringe a busca a UM app. Para comparar concorrentes, chame a tool uma vez por app.'),
+        store: z.enum(['play', 'ios']).optional()
+          .describe('Restringe a UMA loja: play = Google Play (Android), ios = App Store (iPhone). ' +
+                    'Para comparar Android vs iPhone, chame uma vez com cada.'),
       }),
     },
-    async ({ query, top_k, max_score, min_score, app_id }) => {
+    async ({ query, top_k, max_score, min_score, app_id, store }) => {
       const questionVector = await embedQuery(query);
       const retrieved = searchByVector(db, questionVector, top_k ?? TOP_K, {
-        minSimilarity: MIN_SIMILARITY, maxScore: max_score, minScore: min_score, appId: app_id,
+        minSimilarity: MIN_SIMILARITY, maxScore: max_score, minScore: min_score, appId: app_id, store,
       });
 
       if (retrieved.length === 0) {
@@ -146,7 +149,7 @@ export function buildMcpServer(): McpServer {
       }
 
       const body = retrieved.map((chunk, i) =>
-        `[${i + 1}] app ${chunk.appId} | similaridade ${chunk.similarity.toFixed(3)} | nota ${chunk.score}/5 | ` +
+        `[${i + 1}] app ${chunk.appId} | loja ${chunk.store} | similaridade ${chunk.similarity.toFixed(3)} | nota ${chunk.score}/5 | ` +
         `${chunk.date.slice(0, 10)} | review_id ${chunk.reviewId}\n${chunk.text}`,
       ).join('\n\n');
 
@@ -176,10 +179,11 @@ export function buildMcpServer(): McpServer {
     'get_app_overview',
     {
       description:
-        'Numeros exatos e deterministicos QUEBRADOS POR APP, de todos os apps da base ' +
-        'de uma vez: quantos reviews cada app tem, nota media, quantos negativos ' +
-        '(1-2 estrelas) e quantos positivos (4-5 estrelas), mais as estatisticas ' +
-        'globais de cada app na Google Play (nota, total de ratings, instalacoes). ' +
+        'Numeros exatos e deterministicos QUEBRADOS POR APP E POR LOJA (Google Play e ' +
+        'App Store), de todos os apps da base de uma vez: quantos reviews cada app tem, ' +
+        'nota media, quantos negativos (1-2 estrelas) e quantos positivos (4-5 estrelas), ' +
+        'mais as estatisticas globais de cada app em cada loja (nota, total de ratings, ' +
+        'instalacoes so na Play). ' +
         'NAO recebe parametro: devolve a tabela completa de todos os apps juntos. ' +
         'Use SEMPRE que a pergunta envolver quantidade, contagem, media, proporcao ou ' +
         'comparacao numerica entre apps. NUNCA tente contar usando search_reviews.',
@@ -194,28 +198,35 @@ export function buildMcpServer(): McpServer {
 
       const lines = [
         'DATASET LOCAL (indexado para busca semantica)',
-        `  reviews indexados: ${dbStats.reviews} | chunks: ${dbStats.chunks} | apps: ${appStats.length}`,
+        `  reviews indexados: ${dbStats.reviews} | chunks: ${dbStats.chunks} | apps: ${new Set(appStats.map((app) => app.app_id)).size}`,
         `  modelo de embedding: ${dbStats.model} (${dbStats.dimensions} dimensoes)`,
         '',
-        'POR APP — numeros exatos do dataset local vs numeros globais da Google Play:',
+        'POR APP E LOJA — numeros exatos do dataset local vs numeros globais da loja:',
       ];
 
+      const lojaNome = { play: 'Google Play', ios: 'App Store' } as const;
+      let ultimoApp = '';
       for (const app of appStats) {
-        const snap = snaps[app.app_id] ?? {};
+        const entry = snaps[app.app_id] ?? {};
+        // Formato antigo de app-meta.json: snapshot da Play direto no appId.
+        const snap = (entry.play || entry.ios ? entry[app.store] : app.store === 'play' ? entry : null) ?? {};
+        if (app.app_id !== ultimoApp) {
+          lines.push(`  ${entry.title ?? snap.title ?? app.app_id} (${app.app_id})`);
+          ultimoApp = app.app_id;
+        }
         lines.push(
-          `  ${snap.title ?? app.app_id} (${app.app_id})`,
-          `    local: ${app.reviews} reviews | nota media ${app.avg_score} | ` +
-          `negativos (1-2*): ${app.negative_count} | positivos (4-5*): ${app.positive_count}`,
-          `    global: nota ${snap.score?.toFixed?.(2) ?? '?'} | ` +
-          `${snap.ratings ?? '?'} ratings | ${snap.reviews ?? '?'} reviews escritos | ` +
-          `instalacoes ${snap.installs ?? '?'}`,
+          `    [${lojaNome[app.store as 'play' | 'ios'] ?? app.store}] local: ${app.reviews} reviews | ` +
+          `nota media ${app.avg_score} | negativos (1-2*): ${app.negative_count} | ` +
+          `positivos (4-5*): ${app.positive_count}`,
+          `      global: nota ${snap.score?.toFixed?.(2) ?? '?'} | ${snap.ratings ?? '?'} ratings` +
+          (app.store === 'play' ? ` | instalacoes ${snap.installs ?? '?'}` : ''),
         );
       }
 
       lines.push(
         '',
         'ATENCAO SOBRE INTERPRETACAO: o dataset local tem apenas os reviews MAIS RECENTES ' +
-        'em pt-br, e so os com texto util foram indexados. Reclamacao esta super-representada ' +
+        'em pt-br de cada loja, e so os com texto util foram indexados. Reclamacao esta super-representada ' +
         'em relacao ao app inteiro. Use os numeros locais para comparar temas entre apps, ' +
         'e os numeros globais para falar da reputacao real de cada app. NAO apresente a ' +
         'contagem local como se fosse o total do app.',
@@ -250,7 +261,7 @@ export function buildMcpServer(): McpServer {
     },
     async ({ review_id }) => {
       const rows = db.prepare(`
-        SELECT review_id, chunk_index, text, score, date, app_version
+        SELECT review_id, chunk_index, text, score, date, app_version, app_id, store
         FROM meta WHERE review_id = ? ORDER BY chunk_index
       `).all(review_id) as any[];
 
@@ -265,7 +276,7 @@ export function buildMcpServer(): McpServer {
       return {
         content: [{
           type: 'text',
-          text: `review_id: ${firstRow.review_id}\nnota: ${firstRow.score}/5\ndata: ${firstRow.date}\n` +
+          text: `review_id: ${firstRow.review_id}\napp: ${firstRow.app_id} | loja: ${firstRow.store}\nnota: ${firstRow.score}/5\ndata: ${firstRow.date}\n` +
                 `versao do app: ${firstRow.app_version ?? "desconhecida"}\nchunks: ${rows.length}\n\n${fullText}`,
         }],
       };

@@ -10,7 +10,7 @@ aquela funcao foi chamada** e **o que ela chama depois**.
 | Arquivo | Tem entrypoint? | Responsabilidade |
 |---|---|---|
 | `src/config.ts` | nao | constantes. Importado por todos, nao importa ninguem |
-| `src/collect.ts` | **sim** (`main()`) | Play Store -> `data/reviews.json` |
+| `src/collect.ts` | **sim** (`main()`) | Google Play + App Store -> `data/reviews.json` |
 | `src/db.ts` | nao | biblioteca do banco vetorial. Usado por embed/rag/mcp |
 | `src/embed.ts` | **sim** (`main()`) | chunk + embedding -> `data/vectors.db` |
 | `src/rag.ts` | **sim** (`main()`) | pergunta -> resposta fundamentada |
@@ -33,10 +33,12 @@ collect.ts --(so o tipo CleanReview)--> embed.ts
 ## 2. Fluxo de dados entre processos
 
 ```
-         Google Play
-              |
-              |  gplay.app() + gplay.reviews()
-              v
+     Google Play                 App Store
+          |                           |
+          | gplay.app()               | appStore.app({ ratings })
+          | gplay.reviews()           | feed RSS (fetch + retries)
+          +-------------+-------------+
+                        v
     [ node src/collect.ts ]
               |
               |  grava
@@ -70,35 +72,53 @@ no retrieval.
 ## 3. `node src/collect.ts` — ordem exata de chamadas
 
 ```
-main()                                              collect.ts:~255
+main()
  |
- 1. fetchAppSnapshot()                              collect.ts
- |    |-- gplay.app({ appId, lang, country })
- |    |-- writeFile(data/app-meta.json)
- |    `-- retorna snapshot            <- a "verdade de fora" (nota media global)
- |
- 2. loadExistingIds()
+ 1. loadExistingIds()
  |    |-- readFile(data/reviews.json)   (catch -> Map vazia na 1a execucao)
  |    `-- retorna Map<id, CleanReview>  <- base da IDEMPOTENCIA
+ |                                         (review antigo sem `store` vira 'play')
+ 2. loadSnapshots()
+ |    `-- le app-meta.json { appId: { title, play?, ios? } }
+ |        (converte o formato antigo; coletar uma loja nao apaga a outra)
  |
- 3. collectReviews(known)
- |    while (total < TARGET && pagina < MAX_PAGES):
- |      |-- gplay.reviews({ num, sort: NEWEST, nextPaginationToken })
- |      |-- para cada review cru:
- |      |     |-- collected.has(id)?  -> pula          (dedup pela fonte)
- |      |     |-- cleanReview(raw)
- |      |     |     |-- normalizeText()   colapsa espacos
- |      |     |     |-- redactPII()       email/telefone/@handle -> marcador
- |      |     |     `-- calcula charCount, wordCount, isUseful
- |      |     `-- collected.set(id, clean)
- |      |-- token = res.nextPaginationToken
- |      `-- sleep(SLEEP_MS)                            protecao anti-throttle
+ 3. para cada appId em APP_IDS, para cada loja em STORES:
  |
- |    4 condicoes de parada: token nulo | pagina vazia | meta | teto de paginas
+ |    [play]
+ |      |-- fetchPlaySnapshot()  -> gplay.app()           <- verdade de fora
+ |      `-- collectPlayReviews(new Coleta(appId, 'play'))
+ |            while (!cheia && pagina < MAX_PAGES):
+ |              |-- gplay.reviews({ num, sort: NEWEST, nextPaginationToken })
+ |              |-- coleta.addBatch(batch.map(fromPlay))
+ |              |-- token = res.nextPaginationToken
+ |              `-- sleep(SLEEP_MS)
+ |            paradas: token nulo | pagina vazia | meta | teto de paginas
  |
- 4. saveReviews()      -> ordena por data desc, grava reviews.json
- `
- 5. printReport()      -> aritmetica + comparacao com o histograma global
+ |    [ios]
+ |      |-- IOS_IDS[appId]        (sem id -> pula a loja)
+ |      |-- fetchIosSnapshot()   -> appStore.app({ id, ratings: true })
+ |      `-- collectIosReviews(new Coleta(appId, 'ios'), iosId)
+ |            while (!cheia && pagina < 10):
+ |              |-- fetchIosPage(pagina)
+ |              |     |-- pagina 1 SEM `page=` na URL (com ele a Apple devolve vazio)
+ |              |     `-- ate IOS_RETRIES tentativas com ?cb=aleatorio
+ |              |         (o feed alterna entre vazio e cheio na mesma URL)
+ |              |-- coleta.addBatch(entries.map(fromIos))
+ |              `-- sleep(SLEEP_MS)
+ |            paradas: pagina incompleta (<50) | 2 vazias seguidas | meta | 10 paginas
+ |
+ |    Coleta.addBatch()  (comum as duas lojas, meta POR APP E POR LOJA)
+ |      |-- collected.has(id)?  -> pula          (dedup; ids do iOS com prefixo 'ios-')
+ |      |-- cleanReview(raw, appId, store)
+ |      |     |-- normalizeText()   colapsa espacos
+ |      |     |-- redactPII()       email/telefone/@handle -> marcador
+ |      |     `-- calcula charCount, wordCount, isUseful
+ |      `-- collected.set(id, clean)
+ |
+ 4. curadoria: poda apps fora de APP_IDS (nunca poda por loja)
+ 5. saveSnapshots()    -> grava app-meta.json
+ 6. saveReviews()      -> ordena por data desc, grava reviews.json
+ 7. printReport()      -> por app e loja: amostra vs histograma global
 ```
 
 **Rodar duas vezes nao duplica** porque o passo 2 alimenta o passo 3.
@@ -234,7 +254,8 @@ nada — ele emite uma intencao estruturada.
 
 | Conceito | Arquivo | O que olhar |
 |---|---|---|
-| Paginacao de fonte nao oficial | `collect.ts` | `collectReviews()`, 4 paradas |
+| Paginacao de fonte nao oficial | `collect.ts` | `collectPlayReviews()` (token), `collectIosReviews()` (numero + retries) |
+| Adaptador por fonte | `collect.ts` | `fromPlay()`, `fromIos()` -> `RawReview` |
 | Normalizacao / PII | `collect.ts` | `normalizeText()`, `redactPII()` |
 | Amostra vs relevancia | `collect.ts`, `mcp.ts` | `isUseful`, aviso em `get_app_overview` |
 | Chunking + overlap | `embed.ts` | `chunkText()` |
@@ -261,7 +282,7 @@ nada — ele emite uma intencao estruturada.
 
 ```bash
 ollama serve                 # em outro terminal, deixa rodando
-node src/collect.ts          # 1. coleta  -> data/reviews.json
+node src/collect.ts          # 1. coleta (Play + App Store) -> data/reviews.json
 node src/embed.ts            # 2. indexa  -> data/vectors.db
 node src/rag.ts "o que os usuarios reclamam?" --retrieval-only   # 3. so busca
 node src/rag.ts "o que os usuarios reclamam?"                    # 4. RAG completo
@@ -339,7 +360,8 @@ decidi); o agent.ts deixa o MODELO escolher quais tools chamar e quantas vezes.
 ## Como rodar, em ordem
 
 ```
-node src/collect.ts                      # Google Play -> data/reviews.json
+node src/collect.ts                      # Google Play + App Store -> data/reviews.json
+STORES=ios node src/collect.ts           # so uma loja, sem apagar a outra
 node src/embed.ts                        # reviews.json -> data/vectors.db
 node src/rag.ts "pergunta"               # RAG deterministico
 node src/mcp.ts                          # MCP por stdio (Claude Code local)
@@ -352,3 +374,17 @@ Reindexar do zero (obrigatorio ao trocar de modelo de embedding):
 ```
 rm data/vectors.db && node src/embed.ts
 ```
+
+---
+
+# 10. App Store (2026-12-08)
+
+- `store` ('play' | 'ios') em `CleanReview`, em `meta` (coluna nova) e em
+  `RetrievedChunk`. O `app_id` continua sendo o pacote da Play nas duas lojas;
+  o id numerico da Apple fica em `IOS_IDS` (`config.ts`).
+- `initSchema()` faz `ALTER TABLE meta ADD COLUMN store ... DEFAULT 'play'` em
+  indice antigo: as linhas que ja existiam eram todas da Play, entao nao precisa
+  reindexar.
+- `search_reviews` aceita `store`; `get_app_overview` agrupa por app e loja;
+  `get_review_by_id` mostra a loja.
+- `searchByVector()`: app + loja juntos usam overFetchFactor 25 (1/16 do corpus).

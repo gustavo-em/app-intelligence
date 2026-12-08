@@ -312,7 +312,7 @@ function validarArgumentos(
 // LLM
 // ---------------------------------------------------------------------------
 
-const SYSTEM = `Voce é um analista de mercado de apps mobile com acesso a ferramentas sobre reviews reais da Google Play.
+const SYSTEM = `Voce é um analista de mercado de apps mobile com acesso a ferramentas sobre reviews reais da Google Play e da App Store.
 
 COMO TRABALHAR:
 1. Use as ferramentas para buscar evidencia antes de concluir qualquer coisa.

@@ -29,7 +29,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import * as sqliteVec from 'sqlite-vec';
-import { DB_PATH } from './config.ts';
+import { DB_PATH, type Store } from './config.ts';
 
 export interface ChunkRow {
   reviewId: string;
@@ -39,12 +39,14 @@ export interface ChunkRow {
   date: string;
   appVersion: string | null;
   appId: string;
+  store: Store;
   embedding: number[];
 }
 
 export interface RetrievedChunk {
   rowid: number;
   appId: string;
+  store: Store;
   reviewId: string;
   chunkIndex: number;
   text: string;
@@ -128,7 +130,8 @@ export function initSchema(db: DatabaseSync, dimensions: number, model: string):
       score       INTEGER,
       date        TEXT,
       app_version TEXT,
-      app_id      TEXT
+      app_id      TEXT,
+      store       TEXT NOT NULL DEFAULT 'play'
     );
 
     -- Garante idempotencia: o mesmo chunk do mesmo review nao entra duas vezes.
@@ -144,6 +147,14 @@ export function initSchema(db: DatabaseSync, dimensions: number, model: string):
       dim   INTEGER NOT NULL
     );
   `);
+
+  // MIGRACAO: indice criado antes da App Store nao tem a coluna `store`.
+  // Tudo que existia era da Play, entao o DEFAULT 'play' é o valor verdadeiro
+  // pras linhas antigas. Sem isso, teria que reindexar o corpus inteiro.
+  const cols = db.prepare('PRAGMA table_info(meta)').all() as any[];
+  if (!cols.some((col) => col.name === 'store')) {
+    db.exec(`ALTER TABLE meta ADD COLUMN store TEXT NOT NULL DEFAULT 'play'`);
+  }
 
   const existing = db.prepare('SELECT model, dim FROM embed_info WHERE id = 1').get() as any;
   if (!existing) {
@@ -180,8 +191,8 @@ export function loadIndexedKeys(db: DatabaseSync): Set<string> {
 export function insertChunks(db: DatabaseSync, rows: ChunkRow[]): number {
   const insertVector = db.prepare('INSERT INTO chunks(rowid, embedding) VALUES (?, ?)');
   const insertMetaRow = db.prepare(`
-    INSERT INTO meta (rowid, review_id, chunk_index, text, score, date, app_version, app_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO meta (rowid, review_id, chunk_index, text, score, date, app_version, app_id, store)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const nextRowId = db.prepare('SELECT COALESCE(MAX(rowid), 0) AS m FROM meta').get() as any;
 
@@ -195,7 +206,7 @@ export function insertChunks(db: DatabaseSync, rows: ChunkRow[]): number {
       insertVector.run(BigInt(rowid), toFloat32Bytes(row.embedding));
       insertMetaRow.run(
         BigInt(rowid), row.reviewId, row.chunkIndex, row.text,
-        row.score, row.date, row.appVersion, row.appId,
+        row.score, row.date, row.appVersion, row.appId, row.store,
       );
       inserted++;
     }
@@ -230,12 +241,17 @@ export function searchByVector(
   db: DatabaseSync,
   questionVector: number[],
   topK: number,
-  filters: { minSimilarity?: number; minScore?: number; maxScore?: number; appId?: string } = {},
+  filters: {
+    minSimilarity?: number; minScore?: number; maxScore?: number; appId?: string; store?: Store;
+  } = {},
 ): RetrievedChunk[] {
   // Quanto mais restritivo o filtro, mais candidatos precisamos buscar antes
   // de filtrar. Filtrar por UM app entre 8 exige buscar bem mais fundo.
-  const hasMetadataFilter = filters.minScore || filters.maxScore || filters.appId;
-  const overFetchFactor = filters.appId ? 15 : hasMetadataFilter ? 5 : 1;
+  // Filtrar por UM app entre 8, nas duas lojas, ja exige buscar fundo; app E
+  // loja juntos cortam pra 1/16 do corpus.
+  const hasMetadataFilter = filters.minScore || filters.maxScore || filters.appId || filters.store;
+  const overFetchFactor =
+    filters.appId && filters.store ? 25 : filters.appId ? 15 : hasMetadataFilter ? 5 : 1;
 
   // GOTCHA REAL do sqlite-vec: o LIMIT precisa estar na MESMA consulta do
   // `MATCH`, sem JOIN no meio. Com JOIN direto o motor nao reconhece o limite
@@ -251,7 +267,7 @@ export function searchByVector(
       LIMIT ?
     )
     SELECT knn.rowid AS rowid, knn.distance AS distance,
-           m.review_id, m.chunk_index, m.text, m.score, m.date, m.app_version, m.app_id
+           m.review_id, m.chunk_index, m.text, m.score, m.date, m.app_version, m.app_id, m.store
     FROM knn
     JOIN meta m ON m.rowid = knn.rowid
     ORDER BY knn.distance
@@ -260,6 +276,7 @@ export function searchByVector(
   let retrieved: RetrievedChunk[] = rows.map((row) => ({
     rowid: Number(row.rowid),
     appId: row.app_id,
+    store: row.store,
     reviewId: row.review_id,
     chunkIndex: Number(row.chunk_index),
     text: row.text,
@@ -271,6 +288,7 @@ export function searchByVector(
   }));
 
   if (filters.appId) retrieved = retrieved.filter((chunk) => chunk.appId === filters.appId);
+  if (filters.store) retrieved = retrieved.filter((chunk) => chunk.store === filters.store);
   if (filters.minScore !== undefined) retrieved = retrieved.filter((chunk) => chunk.score >= filters.minScore!);
   if (filters.maxScore !== undefined) retrieved = retrieved.filter((chunk) => chunk.score <= filters.maxScore!);
   if (filters.minSimilarity !== undefined) {
@@ -280,17 +298,17 @@ export function searchByVector(
   return retrieved.slice(0, topK);
 }
 
-/** Contagem de reviews e notas POR APP — base das perguntas comparativas. */
+/** Contagem de reviews e notas POR APP E POR LOJA — base das perguntas comparativas. */
 export function statsByApp(db: DatabaseSync) {
   return db.prepare(`
-    SELECT app_id,
+    SELECT app_id, store,
            COUNT(DISTINCT review_id) AS reviews,
            ROUND(AVG(score), 2)      AS avg_score,
            SUM(score <= 2)           AS negative_count,
            SUM(score >= 4)           AS positive_count
-    FROM (SELECT DISTINCT review_id, app_id, score FROM meta)
-    GROUP BY app_id
-    ORDER BY reviews DESC
+    FROM (SELECT DISTINCT review_id, app_id, store, score FROM meta)
+    GROUP BY app_id, store
+    ORDER BY app_id, store
   `).all() as any[];
 }
 

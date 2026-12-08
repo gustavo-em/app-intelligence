@@ -105,6 +105,7 @@ function buildChunks(reviews: CleanReview[]) {
         date: review.date,
         appVersion: review.appVersion,
         appId: review.appId,
+        store: review.store ?? 'play',
       });
     });
   }

@@ -1,0 +1,182 @@
+# App Intelligence MCP
+
+An MCP server that turns real Google Play and App Store reviews into market
+intelligence for app builders. Connect it to Claude (or any MCP client) and ask
+in plain language what users complain about, what they ask for, and how
+competitors compare, with every claim backed by a review you can open.
+
+```
+You:     What do users complain about regarding subscriptions, on iPhone vs Android?
+Claude:  -> search_reviews(query="subscription charges and refunds", store="ios", max_score=2)
+         -> search_reviews(query="subscription charges and refunds", store="play", max_score=2)
+         -> get_app_overview()
+         "On the App Store, Bumble users report paying and still seeing no profiles
+          (review ios-14822888277). On Google Play, Tinder users report being asked
+          to pay again 3 days into a subscription (review d18a53f9-...)..."
+```
+
+## What it does
+
+1. **Collects** the most recent reviews of a set of competing apps from both
+   stores, in one language and country (pt-BR by default).
+2. **Cleans** them: whitespace normalization, redaction of emails, phone numbers
+   and @handles typed by users, and a usefulness flag for one-word reviews.
+3. **Indexes** them as vectors in a local SQLite file (`sqlite-vec`), using a
+   multilingual embedding model that runs inside the Node process.
+4. **Serves** three tools over MCP, both locally (stdio) and remotely
+   (Streamable HTTP with a bearer token).
+
+## Tools
+
+| Tool | What it answers | How |
+|---|---|---|
+| `search_reviews` | *What* users talk about: complaints, feature requests, bugs | Semantic search with filters for app, store (`play` / `ios`) and star rating, plus a similarity threshold |
+| `get_app_overview` | *How much*: review counts, average rating, negative vs positive, per app and per store, next to each store's global rating | Deterministic SQL, no model involved |
+| `get_review_by_id` | The full text of a cited review | Exact lookup, so every citation can be verified |
+
+The split between semantic and deterministic tools is the core design choice.
+A language model that counts the 8 reviews it retrieved and reports that as a
+total is confidently wrong; counting belongs in SQL, and the tool descriptions
+tell the model which tool to use for which kind of question.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  GP[Google Play] -->|google-play-scraper| C[collect.ts]
+  AS[App Store RSS feed] -->|fetch + retries| C
+  C --> R[(reviews.json<br/>app-meta.json)]
+  R --> E[embed.ts<br/>chunking + embeddings]
+  E --> V[(vectors.db<br/>SQLite + sqlite-vec)]
+  V --> M[mcp.ts<br/>3 tools]
+  M -->|stdio| CC[Claude Code, local]
+  M --> H[http.ts<br/>Streamable HTTP + bearer token]
+  H -->|HTTPS| RC[Remote MCP clients]
+  M --> A[agent.ts<br/>hand-written agent loop]
+```
+
+| File | Role |
+|---|---|
+| `src/collect.ts` | Scrapes both stores, cleans reviews, records each app's global rating histogram |
+| `src/embed.ts` | Chunks reviews and indexes them incrementally |
+| `src/embeddings.ts` | Embedding model (`paraphrase-multilingual-MiniLM-L12-v2`, q8, 384 dimensions) via transformers.js |
+| `src/db.ts` | Vector store: schema, KNN search, metadata filters, per-app stats |
+| `src/mcp.ts` | MCP server and tool definitions (stdio entry point) |
+| `src/http.ts` | Same server over Streamable HTTP, with `/health` and bearer auth |
+| `src/rag.ts` | Standalone RAG pipeline (retrieve, then answer with a local Ollama model) |
+| `src/agent.ts` | Minimal agent loop that discovers the tools over MCP and lets a local model call them |
+| `src/config.ts` | Every tunable in one place: apps, stores, top-k, threshold, model |
+
+[`FLOW.md`](FLOW.md) traces the exact call order of each entry point.
+
+## Current dataset
+
+Eight couples and dating apps, Brazilian stores, collected in November and
+December 2026:
+
+| App | Google Play | App Store |
+|---|---:|---:|
+| Bumble | 117 | 143 |
+| Tinder | 80 | 134 |
+| Between | 103 | 94 |
+| Love8 | 97 | 49 |
+| Couple2 | 72 | 51 |
+| Couple Joy | 51 | 33 |
+| Everlove | 23 | 3 |
+| Candle | 16 | 6 |
+
+1,072 reviews indexed (counts above exclude reviews with fewer than 4 words).
+Small apps have few Portuguese reviews on the App Store, and the numbers show it
+rather than hide it.
+
+The sample is skewed on purpose and the server says so: recent reviews lean
+negative. Bumble holds 4.70 stars on the App Store, while the recent reviews in
+the index average 2.22. `get_app_overview` returns both numbers and tells the
+model not to present the local sample as the app's reputation.
+
+## Design decisions
+
+- **Embeddings in-process instead of an embedding API or Ollama.** The free
+  hosting tier has 512 MB of RAM. The quantized MiniLM model (~60 MB) fits; the
+  better mpnet model (cosine 0.74 vs 0.64 on a pt/en paraphrase pair) does not.
+- **SQLite + `sqlite-vec` instead of pgvector or Qdrant.** Thousands of vectors,
+  one reader, zero infrastructure. The index ships with the repo (1.7 MB).
+- **Similarity threshold (0.50).** Without one, search always returns top-k
+  results, even for questions the corpus cannot answer. Calibrated by measuring
+  off-topic queries (top hit 0.445) against on-topic ones (0.51 to 0.67).
+- **Read-only tools.** Review text is untrusted input that lands in the model's
+  context. If a review contains a prompt injection, the worst it can trigger is
+  another search.
+- **One canonical app id across stores.** The App Store uses numeric ids, Google
+  Play uses package names. Reviews from both are stored under the Play package
+  name with a `store` column, so comparing stores is a `GROUP BY`.
+- **Workarounds for the App Store feed, measured, not guessed.** Apple's public
+  reviews RSS returns an empty feed when `page=1` is in the URL (pages 2 to 10
+  work), which breaks `app-store-scraper`'s `reviews()`. The feed is also flaky:
+  the same URL alternates between 0 and 50 reviews. The collector requests page
+  1 without the parameter and retries each page with a cache-busting query
+  string before treating it as empty.
+- **Model version guard.** The index records which embedding model built it and
+  refuses to mix vectors from a different model.
+
+## Running locally
+
+Requires Node 25+ (runs TypeScript directly through type stripping, no build
+step).
+
+```bash
+npm install
+node src/collect.ts        # both stores -> data/reviews.json, data/app-meta.json
+node src/embed.ts          # data/reviews.json -> data/vectors.db (incremental)
+```
+
+The repo already includes a built index, so you can skip straight to the
+server. Useful collection options:
+
+```bash
+STORES=ios node src/collect.ts                 # one store only, keeps the other
+APP_IDS=com.tinder TARGET=300 node src/collect.ts
+```
+
+To track other apps, edit `APP_IDS` (Google Play package names) and `IOS_IDS`
+(App Store numeric ids) in `src/config.ts`.
+
+### Use it from Claude Code (stdio)
+
+`.mcp.json` registers the server for this folder. Open Claude Code here, approve
+the `app-intelligence` server, and ask a question.
+
+### Run it over HTTP
+
+```bash
+MCP_TOKEN=your-secret node src/http.ts
+curl localhost:8787/health
+claude mcp add --transport http app-intelligence http://localhost:8787/mcp \
+  --header "Authorization: Bearer your-secret"
+```
+
+## Deploying
+
+- **Render:** `render.yaml` is a blueprint for a free web service. It installs
+  production dependencies, downloads the embedding model at build time, and asks
+  for `MCP_TOKEN` on creation. The free tier sleeps after 15 minutes without
+  traffic; a request to `/health` wakes it.
+- **Anywhere else:** the `Dockerfile` bakes the index and the model into the
+  image (Fly.io, Cloud Run, Koyeb, a VPS).
+
+Never expose the HTTP server without `MCP_TOKEN`: anyone who finds the URL could
+call the tools.
+
+## Limitations
+
+- Scraping relies on unofficial endpoints that can change or throttle without
+  notice. Collection runs offline; the server never scrapes.
+- The App Store feed caps at 500 reviews per app and country.
+- The corpus is a recent-reviews sample in one language and country, not a
+  representative sample of each app's users.
+
+## Notes
+
+Code comments are in Portuguese: the project doubled as a study log of each
+RAG and MCP concept, and the comments record the measurements behind each
+decision.

@@ -15,7 +15,7 @@
 // ---------------------------------------------------------------------------
 
 /**
- * Apps alvo na Google Play — o CONJUNTO DE CONCORRENTES do seu produto.
+ * Apps alvo (id canonico = pacote da Google Play) — o CONJUNTO DE CONCORRENTES do seu produto.
  *
  * DECISAO DE PRODUTO, NAO DE CODIGO: um RAG so sabe o que esta no corpus.
  * Se voce quer perguntar "o que usuarios pedem em apps de casais", o corpus
@@ -40,11 +40,57 @@ export const APP_IDS = (process.env.APP_IDS ?? [
 /** Compatibilidade: primeiro app da lista. */
 export const APP_ID = APP_IDS[0];
 
+/**
+ * Lojas coletadas. 'play' = Google Play, 'ios' = App Store.
+ * STORES=ios node src/collect.ts coleta so a App Store.
+ */
+export type Store = 'play' | 'ios';
+export const STORES = (process.env.STORES ?? 'play,ios')
+  .split(',').map((s) => s.trim()).filter((s): s is Store => s === 'play' || s === 'ios');
+
+/**
+ * O MESMO app tem ids diferentes em cada loja: na Play é o pacote
+ * ('com.tinder'), na App Store é um numero (547702041). O id CANONICO do
+ * projeto continua sendo o pacote da Play: assim os reviews das duas lojas
+ * ficam sob o mesmo app_id e a comparacao entre lojas é um GROUP BY, nao um
+ * de-para espalhado pelo codigo.
+ *
+ * Ids conferidos com store.search() na loja brasileira em 2026-12-08
+ * (titulo e desenvolvedor batendo com o app da Play).
+ */
+export const IOS_IDS: Record<string, number> = {
+  'ltd.love8.couples.relationship': 6448163027, // Love8
+  'com.youloft.couple': 6673890505,             // Couple2
+  'com.angcosmin.couple': 1624758651,           // Couple Joy
+  'kr.co.vcnc.android.couple': 458035189,       // Between
+  'com.encore.candleapp': 6743355635,           // Candle
+  'com.nemlys.app': 1662262055,                 // Everlove
+  'com.tinder': 547702041,
+  'com.bumble.app': 930441707,
+};
+
+/**
+ * Feed RSS publico de reviews da App Store: 50 reviews por pagina, no maximo
+ * 10 paginas (500 por app e pais). Nao tem token de paginacao, so numero.
+ */
+export const IOS_PAGE_SIZE = 50;
+export const IOS_MAX_PAGES = 10;
+
+/**
+ * O feed da Apple é INSTAVEL: a mesma URL devolve 200 com zero reviews ou com
+ * 50, alternando. Medido em 2026-12-08: Love8/br deu 0 0 0 0 0 0 0 50 em oito
+ * tentativas seguidas; Tinder/br pagina 3 vazia e pagina 5 cheia. Entao pagina
+ * vazia NAO quer dizer fim do feed: tentamos de novo com cache-buster antes de
+ * desistir dela.
+ */
+export const IOS_RETRIES = Number(process.env.IOS_RETRIES ?? 12);
+export const IOS_RETRY_MS = 1000;
+
 /** Idioma/pais da coleta. A lib retorna reviews de UM idioma por chamada. */
 export const LANG = process.env.LANG_PLAY ?? 'pt';
 export const COUNTRY = process.env.COUNTRY ?? 'br';
 
-/** Quantos reviews queremos POR APP. 8 apps x 150 = ~1200 no corpus. */
+/** Quantos reviews queremos POR APP E POR LOJA. 8 apps x 2 lojas x 150 = ~2400 no corpus. */
 export const TARGET_REVIEWS = Number(process.env.TARGET ?? 150);
 
 /**
