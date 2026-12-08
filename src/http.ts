@@ -46,6 +46,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
+import { timingSafeEqual } from 'node:crypto';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { buildMcpServer, db } from './mcp.ts';
 import { indexStats } from './db.ts';
@@ -89,7 +90,11 @@ const handler = createMcpHandler(() => buildMcpServer(), {
 function autorizar(req: IncomingMessage): boolean {
   if (!MCP_TOKEN) return true;
   const header = req.headers.authorization ?? '';
-  return header === `Bearer ${MCP_TOKEN}`;
+  const esperado = Buffer.from(`Bearer ${MCP_TOKEN}`);
+  const recebido = Buffer.from(header.trim());
+  // timingSafeEqual: comparar com === vaza, pelo tempo de resposta, quantos
+  // caracteres do token ja bateram. Exige tamanhos iguais, dai o teste antes.
+  return recebido.length === esperado.length && timingSafeEqual(recebido, esperado);
 }
 
 // ---------------------------------------------------------------------------

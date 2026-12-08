@@ -232,7 +232,9 @@ export const PORT = Number(process.env.PORT ?? 8787);
  *
  * Vazio = servidor ABERTO. Aceitavel em localhost, inaceitavel no Render.
  */
-export const MCP_TOKEN = process.env.MCP_TOKEN ?? '';
+// trim(): valor colado em painel de host costuma levar quebra de linha junto
+// (`pbcopy` de um `cut` copia o \n). Com ela, nenhum Bearer bate nunca.
+export const MCP_TOKEN = (process.env.MCP_TOKEN ?? '').trim();
 
 // ---------------------------------------------------------------------------
 // AGENT (Modulo 8)

@@ -15,3 +15,6 @@ probe-*.ts
 # repositorio de proposito. O deploy do Render clona o repo: se o indice nao
 # estiver versionado, o servidor sobe com banco vazio e a tool search_reviews
 # nao devolve nada. 1.7MB de SQLite é barato demais pra justificar o risco.
+
+# segredos locais (MCP_TOKEN do Render)
+.env
