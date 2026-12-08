@@ -131,11 +131,17 @@ model not to present the local sample as the app's reputation.
 
 The page in `web/` is a second MCP client, written by hand so the protocol is
 visible: `initialize`, `tools/list`, then `tools/call` for each step the model
-takes. A side panel shows every call, its arguments, and the raw result.
+takes. Each answer ends with a one-line summary of the calls it made, which
+expands into plain-language steps and, one click further, the raw JSON-RPC
+call and result.
 
 - **Model in the browser.** Qwen2.5 (1.5B, 3B or 7B, quantized) runs on the
-  visitor's GPU through WebLLM. First visit downloads the weights once; later
-  visits load from cache. Needs a desktop Chrome or Edge with WebGPU.
+  visitor's GPU through WebLLM. The page loads the 7B on open; if it doesn't
+  fit, it falls back to the 3B, then the 1.5B. It also estimates whether the
+  computer is strong enough (WebGPU limits, `shader-f16`, RAM, cores) and
+  warns before the download. First visit downloads the weights once; later
+  visits load from cache. `?modelo=3B` picks a smaller model. Needs a desktop
+  Chrome or Edge with WebGPU.
 - **Tool calling without native support.** WebLLM only exposes native tools for
   8B Hermes models, so the page writes Qwen2.5's own `<tool_call>` format into
   the prompt and parses it.
@@ -146,9 +152,13 @@ takes. A side panel shows every call, its arguments, and the raw result.
   `get_app_overview` instead of left to the model.
 - **Answers only from what the tools returned.** Reviews reach the model as
   numbered sources (`[F1]`, `[F2]`), and it must cite one per point. Citations
-  are checked against what the tools actually returned: real ones become
-  clickable chips that fetch the full review, anything else is shown struck
-  through as invented. A first answer with no tool call is rejected; if a
+  are checked against what the tools actually returned: real ones are replaced
+  by the quoted review itself (store, app, stars; click opens the full text),
+  anything else is shown struck through as invented.
+- **Charts from tool data, not from the model.** Below each answer, Chart.js
+  draws where the topic appeared in this search (per app and store) and each
+  app's share of 1-2 star reviews in the whole dataset, from
+  `get_app_overview`. A first answer with no tool call is rejected; if a
   question ends with no source at all, the model's text is discarded and the
   page says the reviews don't cover it.
 - **Queries that sound like reviews.** Measured: "o app não funciona direito"

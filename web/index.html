@@ -10,29 +10,35 @@
 <body>
   <header class="topo">
     <div class="marca">
-      <h1>App Intelligence</h1>
-      <p>Pergunte sobre reviews reais da <strong>App Store</strong> e da <strong>Google Play</strong>. O modelo roda no seu navegador; as ferramentas vêm de um servidor MCP.</p>
-    </div>
-    <div class="controle-modelo">
-      <label for="modelo">Modelo (roda na sua GPU)</label>
-      <div class="linha">
-        <select id="modelo">
-          <option value="Qwen2.5-3B-Instruct-q4f16_1-MLC" selected>Qwen2.5 3B · usa ~2,5 GB · recomendado</option>
-          <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen2.5 1.5B · usa ~1,6 GB · mais leve</option>
-          <option value="Qwen2.5-7B-Instruct-q4f16_1-MLC">Qwen2.5 7B · usa ~5,1 GB · melhor, precisa de GPU forte</option>
-        </select>
-        <button id="carregar" type="button">Carregar modelo</button>
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" /><path d="M9 20l5-9 4 6 2-3 3 6" /></svg>
+      <div>
+        <h1>App Intelligence</h1>
+        <p>Reviews reais da App Store e da Google Play, analisados por uma IA que roda no seu navegador.</p>
       </div>
-      <div class="progresso" hidden><div class="barra"></div><span class="texto"></span></div>
+    </div>
+    <div class="status">
+      <span id="servidor" class="selo" title="Servidor MCP que guarda os reviews">servidor: conectando…</span>
+      <span id="maquina-selo" class="selo" hidden></span>
+      <label class="escolha-modelo">
+        <span class="sr">Modelo</span>
+        <select id="modelo" disabled><option>analisando seu computador…</option></select>
+      </label>
     </div>
   </header>
 
-  <main class="grade">
+  <main class="palco">
     <section class="chat" aria-label="Conversa">
+      <div id="carga" class="carga" aria-live="polite">
+        <div class="carga-linha"><strong id="carga-titulo">Analisando seu computador…</strong><span id="carga-pct"></span></div>
+        <p id="carga-maquina" class="carga-maquina"></p>
+        <div class="progresso"><div class="barra"></div></div>
+        <p id="carga-detalhe" class="carga-detalhe"></p>
+      </div>
+
       <div id="mensagens" class="mensagens" aria-live="polite">
         <div class="boas-vindas">
-          <p>Base: reviews recentes em pt-BR de 8 apps de casais e de namoro (Tinder, Bumble, Between, Love8, Couple2, Couple Joy, Everlove, Candle), nas duas lojas.</p>
-          <p class="dica">Na primeira visita o navegador baixa o modelo uma vez e guarda em cache. Precisa de Chrome ou Edge no computador (WebGPU).</p>
+          <h2>O que os usuários dizem dos apps de casais e de namoro?</h2>
+          <p>Base: reviews recentes em português de 8 apps (Tinder, Bumble, Between, Love8, Couple2, Couple Joy, Everlove, Candle), nas duas lojas. Toda resposta vem com os reviews que a sustentam.</p>
           <div class="sugestoes">
             <button type="button" class="sugestao">Do que os usuários do Bumble mais reclamam no iPhone?</button>
             <button type="button" class="sugestao">Compare as reclamações sobre assinatura e cobrança entre Tinder e Bumble.</button>
@@ -41,20 +47,14 @@
           </div>
         </div>
       </div>
+
       <form id="formulario" class="formulario">
-        <textarea id="pergunta" rows="2" placeholder="Carregue o modelo para perguntar…" disabled></textarea>
-        <button id="enviar" type="submit" disabled>Perguntar</button>
+        <textarea id="pergunta" rows="1" placeholder="Pergunte sobre os reviews…"></textarea>
+        <button id="enviar" type="submit" aria-label="Perguntar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h14M13 6l6 6-6 6" /></svg>
+        </button>
       </form>
     </section>
-
-    <aside class="bastidores" aria-label="Chamadas ao servidor MCP">
-      <div class="cabecalho-bastidores">
-        <h2>Bastidores do MCP</h2>
-        <span id="servidor" class="selo">conectando…</span>
-      </div>
-      <p class="legenda">Cada ferramenta que o modelo decidiu chamar, com os argumentos e o que o servidor devolveu.</p>
-      <ol id="chamadas" class="chamadas"></ol>
-    </aside>
   </main>
 
   <dialog id="review">

@@ -19,7 +19,7 @@
  * ===========================================================================
  */
 
-import { CreateMLCEngine } from 'https://esm.run/@mlc-ai/web-llm@0.2.89';
+import { CreateMLCEngine, hasModelInCache, prebuiltAppConfig } from 'https://esm.run/@mlc-ai/web-llm@0.2.89';
 
 const MCP_URL = '/public/mcp';
 const MAX_ITERACOES = 5;          // teto do agent loop: modelo confuso nao vira loop infinito
@@ -30,16 +30,18 @@ const TOP_K_MAX = 6;              // mais reviews = mais tokens de entrada = res
 const $ = (sel) => document.querySelector(sel);
 const el = {
   modelo: $('#modelo'),
-  carregar: $('#carregar'),
-  progresso: $('.progresso'),
-  barra: $('.progresso .barra'),
-  progressoTexto: $('.progresso .texto'),
+  maquinaSelo: $('#maquina-selo'),
+  carga: $('#carga'),
+  cargaTitulo: $('#carga-titulo'),
+  cargaPct: $('#carga-pct'),
+  cargaMaquina: $('#carga-maquina'),
+  cargaDetalhe: $('#carga-detalhe'),
+  barra: $('#carga .barra'),
   mensagens: $('#mensagens'),
   formulario: $('#formulario'),
   pergunta: $('#pergunta'),
   enviar: $('#enviar'),
   servidor: $('#servidor'),
-  chamadas: $('#chamadas'),
   dialogo: $('#review'),
   dialogoTexto: $('#review-texto'),
 };
@@ -103,43 +105,67 @@ const mcp = new McpClient(MCP_URL);
 let tools = [];
 let engine = null;
 let ocupado = false;
+let pendente = null; // pergunta feita antes do modelo terminar de carregar
+let maquina = { webgpu: false };
 
 // ---------------------------------------------------------------------------
-// PAINEL "BASTIDORES DO MCP"
+// RASTRO DAS FERRAMENTAS (resumido dentro de cada resposta)
 // ---------------------------------------------------------------------------
 
 function escapar(texto) {
   return String(texto).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-/** Registra uma chamada no painel e devolve uma funcao pra preencher o resultado. */
-function registrarChamada(nome, args, { protocolo = false } = {}) {
-  const item = document.createElement('li');
-  item.className = `chamada${protocolo ? ' protocolo' : ''}`;
-  const argsTexto = args && Object.keys(args).length ? JSON.stringify(args) : '';
-  item.innerHTML = `
-    <div class="titulo"><span class="nome">${escapar(nome)}</span><span class="tempo">…</span></div>
-    ${argsTexto ? `<div class="args">${escapar(argsTexto)}</div>` : ''}
-  `;
-  el.chamadas.append(item);
-  item.scrollIntoView({ block: 'nearest' });
+/**
+ * Cada pergunta junta aqui as chamadas que fez ao MCP. No fim, viram uma linha
+ * de resumo ("3 consultas ao servidor") que abre a lista em linguagem comum, e
+ * cada item abre o JSON cru: o protocolo continua visivel, so que nao no caminho.
+ */
+let rastro = null;
+function registrarChamada(nome, args) {
+  const item = { nome, args: args ?? {}, ms: null, resultado: '', erro: false };
+  rastro?.push(item);
   const inicio = performance.now();
-
   return (resultado, { erro = false } = {}) => {
-    item.querySelector('.tempo').textContent = `${Math.round(performance.now() - inicio)} ms`;
-    if (erro) item.classList.add('erro');
-    if (resultado) {
-      const detalhes = document.createElement('details');
-      detalhes.innerHTML = `<summary>${erro ? 'erro' : 'resultado'}</summary><pre>${destacarLojas(escapar(resultado))}</pre>`;
-      item.append(detalhes);
-    }
+    item.ms = Math.round(performance.now() - inicio);
+    item.resultado = resultado ?? '';
+    item.erro = erro;
   };
 }
 
-function destacarLojas(html) {
-  return html
-    .replace(/loja ios/g, '<span class="loja ios">App Store</span>')
-    .replace(/loja play/g, '<span class="loja play">Google Play</span>');
+/** A chamada em portugues: "Buscou “...” (apps de casais, só 1–2★) · 6 reviews". */
+function descreverChamada(item) {
+  const a = item.args ?? {};
+  if (item.nome === 'search_reviews') {
+    const nomes = new Map(mapaDeApps().map(([nome, id]) => [id, nome]));
+    const filtros = [];
+    if (a.app_id) filtros.push(nomes.get(a.app_id) ?? a.app_id);
+    if (a.categoria) filtros.push(`apps de ${a.categoria}`);
+    if (a.store) filtros.push(a.store === 'ios' ? 'App Store' : 'Google Play');
+    if (a.max_score && a.max_score <= 2) filtros.push('só 1–2★');
+    const base = `Buscou reviews parecidos com “${a.query ?? ''}”${filtros.length ? ` (${filtros.join(', ')})` : ''}`;
+    if (item.ms == null) return `${base}…`;
+    if (item.erro) return `${base} · falhou`;
+    const n = lerFontes(item.resultado).length;
+    return `${base} · ${n ? `${n} review(s)` : 'nenhum parecido o bastante'}`;
+  }
+  if (item.nome === 'get_app_overview') return 'Leu os números da base (contagens e % de negativos por app e loja)';
+  if (item.nome === 'get_review_by_id') return 'Abriu um review completo';
+  return item.nome;
+}
+
+function renderizarBastidores(bolha, itens, segundos, avisos) {
+  const det = document.createElement('details');
+  det.className = 'bastidores';
+  const resumo = [`${itens.length} consulta(s) ao servidor MCP`, `${segundos.replace('.', ',')} s na sua GPU`, ...avisos].join(' · ');
+  det.innerHTML = `<summary>${escapar(resumo)}</summary><ol>${itens.map((i) => `
+    <li class="${i.erro ? 'erro' : ''}">${escapar(descreverChamada(i))}<span class="ms">${i.ms ?? '…'} ms</span>
+      <details><summary>ver a chamada e o que o servidor devolveu</summary>
+        <code>tools/call ${escapar(i.nome)} ${escapar(JSON.stringify(i.args))}</code>
+        <pre>${escapar(i.resultado)}</pre>
+      </details>
+    </li>`).join('')}</ol>`;
+  bolha.append(det);
 }
 
 // ---------------------------------------------------------------------------
@@ -148,65 +174,176 @@ function destacarLojas(html) {
 
 async function conectarMcp() {
   try {
-    const fimInit = registrarChamada('initialize', null, { protocolo: true });
     const info = await mcp.initialize();
-    fimInit(`${info.serverInfo?.name} ${info.serverInfo?.version} · protocolo ${info.protocolVersion}`);
-
-    const fimList = registrarChamada('tools/list', null, { protocolo: true });
     tools = await mcp.listTools();
-    fimList(tools.map((t) => `• ${t.name}`).join('\n'));
-
-    el.servidor.textContent = `MCP conectado · ${tools.length} tools`;
+    el.servidor.textContent = `servidor MCP conectado · ${tools.length} ferramentas`;
+    el.servidor.title = `${info.serverInfo?.name} ${info.serverInfo?.version} · protocolo ${info.protocolVersion}\n` +
+      tools.map((t) => `• ${t.name}`).join('\n');
     el.servidor.className = 'selo ok';
+    tentarPendente();
   } catch (err) {
     // Servidor gratuito dormindo ou limite por IP: tenta de novo sozinho em
     // vez de deixar a pagina morta ate alguem dar F5.
     const limite = /Limite/.test(err.message);
     el.servidor.textContent = limite ? 'limite atingido · tentando de novo' : 'acordando o servidor…';
-    el.servidor.className = 'selo erro';
+    el.servidor.className = 'selo aviso';
     setTimeout(conectarMcp, limite ? 30_000 : 5_000);
   }
+}
+
+// ---------------------------------------------------------------------------
+// O COMPUTADOR AGUENTA? (WebGPU + memoria + nucleos)
+// ---------------------------------------------------------------------------
+
+/**
+ * Estimativa, nao medicao: o navegador nao conta quanta memoria de video
+ * existe. O que da pra ler: se ha WebGPU, se a GPU faz contas em 16 bits
+ * (shader-f16, sem isso os modelos q4f16 nao rodam), o maior buffer que ela
+ * aceita, a RAM (o Chrome arredonda e para em 8 GB) e os nucleos de CPU.
+ * Serve pra AVISAR; o modelo padrao continua sendo o mais potente, e se ele
+ * nao couber o app desce sozinho pro proximo.
+ */
+async function avaliarComputador() {
+  if (!navigator.gpu) return { webgpu: false };
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null);
+  if (!adapter) return { webgpu: false };
+  const info = adapter.info ?? {};
+  const f16 = adapter.features.has('shader-f16');
+  const bufferGb = (adapter.limits.maxBufferSize ?? 0) / 2 ** 30;
+  const ram = navigator.deviceMemory ?? null;
+  const nucleos = navigator.hardwareConcurrency ?? null;
+  const fornecedor = (info.vendor || '').toLowerCase();
+
+  let pontos = 0;
+  if (ram >= 8) pontos += 2; else if (ram >= 4) pontos += 1;
+  if (bufferGb >= 2) pontos += 2; else if (bufferGb >= 1) pontos += 1;
+  if (nucleos >= 8) pontos += 1;
+  if (f16) pontos += 1;
+  if (fornecedor === 'intel') pontos -= 1; // GPU integrada da Intel sofre com 7B
+  const nivel = pontos >= 5 ? 'forte' : pontos >= 3 ? 'medio' : 'fraco';
+
+  const gpu = [info.vendor, info.architecture].filter(Boolean).join(' ') || 'GPU sem nome';
+  const detalhes = [`GPU ${gpu}`, ram ? `${ram >= 8 ? '8+' : ram} GB de RAM` : null, nucleos ? `${nucleos} núcleos` : null]
+    .filter(Boolean).join(', ');
+  return { webgpu: true, f16, nivel, detalhes };
 }
 
 // ---------------------------------------------------------------------------
 // MODELO NO NAVEGADOR (WebLLM)
 // ---------------------------------------------------------------------------
 
-async function carregarModelo() {
-  if (!navigator.gpu) {
-    adicionarMensagem('erro', 'Este navegador não tem WebGPU. Use Chrome ou Edge atualizados num computador.');
+// Do mais potente pro mais leve. Sem shader-f16, a variante q4f32 (maior).
+const TAMANHOS = ['7B', '3B', '1.5B'];
+const idDoModelo = (tam, f16) => `Qwen2.5-${tam}-Instruct-${f16 ? 'q4f16_1' : 'q4f32_1'}-MLC`;
+const gbDoModelo = (id) => {
+  const mb = prebuiltAppConfig.model_list.find((m) => m.model_id === id)?.vram_required_MB;
+  return mb ? (mb / 1024).toFixed(1).replace('.', ',') : '?';
+};
+const nomeCurto = (id) => id.replace(/^Qwen2\.5-(\S+?)-Instruct.*/, 'Qwen2.5 $1');
+let modelosDisponiveis = [];
+
+function atualizarCarga(fracao, titulo, detalhe = '') {
+  el.carga.hidden = false;
+  if (titulo) el.cargaTitulo.textContent = titulo;
+  el.cargaPct.textContent = fracao == null ? '' : `${Math.round(fracao * 100)}%`;
+  el.barra.style.width = `${Math.round((fracao ?? 0) * 100)}%`;
+  el.cargaDetalhe.textContent = detalhe;
+}
+
+async function prepararModelo() {
+  maquina = await avaliarComputador();
+  if (!maquina.webgpu) {
+    el.carga.classList.add('erro');
+    atualizarCarga(null, 'Seu navegador não roda a IA');
+    el.cargaMaquina.textContent = 'Este navegador não tem WebGPU. Abra a página no Chrome ou no Edge atualizados, num computador.';
+    el.modelo.innerHTML = '<option>sem WebGPU</option>';
     return;
   }
-  const modelo = el.modelo.value;
-  el.carregar.disabled = true;
-  el.modelo.disabled = true;
-  el.progresso.hidden = false;
 
-  const progresso = (r) => {
-    el.barra.style.width = `${Math.round((r.progress ?? 0) * 100)}%`;
-    el.progressoTexto.textContent = r.text;
-  };
+  const ids = new Set(prebuiltAppConfig.model_list.map((m) => m.model_id));
+  modelosDisponiveis = TAMANHOS.map((t) => idDoModelo(t, maquina.f16)).filter((id) => ids.has(id));
+  const rotulos = { '7B': 'mais potente', '3B': 'equilibrado', '1.5B': 'mais leve' };
+  el.modelo.innerHTML = modelosDisponiveis.map((id) => {
+    const tam = id.match(/Qwen2\.5-(\S+?)-Instruct/)[1];
+    return `<option value="${id}">${nomeCurto(id)} · ${rotulos[tam]} · ~${gbDoModelo(id)} GB</option>`;
+  }).join('');
+
+  const textoNivel = {
+    forte: 'Seu computador parece forte: o modelo mais potente deve rodar bem.',
+    medio: 'Seu computador parece intermediário: o modelo mais potente pode ficar lento.',
+    fraco: 'Seu computador parece modesto: o modelo mais potente pode travar ou não caber na GPU.',
+  }[maquina.nivel];
+  el.maquinaSelo.hidden = false;
+  el.maquinaSelo.textContent = `computador: ${{ forte: 'forte', medio: 'intermediário', fraco: 'modesto' }[maquina.nivel]}`;
+  el.maquinaSelo.className = `selo ${maquina.nivel === 'forte' ? 'ok' : 'aviso'}`;
+  el.maquinaSelo.title = maquina.detalhes;
+  el.cargaMaquina.innerHTML = `${escapar(textoNivel)} <span title="${escapar(maquina.detalhes)}">(${escapar(maquina.detalhes)})</span>` +
+    (maquina.nivel !== 'forte' && modelosDisponiveis[1]
+      ? ` <button type="button" data-modelo="${modelosDisponiveis[1]}">Usar o ${nomeCurto(modelosDisponiveis[1])}</button>` : '');
+
+  // Padrao: sempre o mais potente. Se nao couber, carregarModelo desce sozinho.
+  // ?modelo=3B na URL escolhe outro (util pra gravar demo sem baixar 5 GB).
+  const pedido = new URLSearchParams(location.search).get('modelo')?.toUpperCase();
+  const escolhido = modelosDisponiveis.find((id) => id.includes(`-${pedido}-`)) ?? modelosDisponiveis[0];
+  carregarModelo(escolhido);
+}
+
+async function criarEngine(id, progresso) {
+  try {
+    return await CreateMLCEngine(id, { initProgressCallback: progresso }, { context_window_size: CONTEXTO });
+  } catch (err) {
+    // GPU com pouca memoria pode recusar a janela maior: tenta a padrao.
+    console.warn('janela de 8k recusada, voltando pra padrao', err);
+    return await CreateMLCEngine(id, { initProgressCallback: progresso });
+  }
+}
+
+let geracaoDaCarga = 0; // troca de modelo no meio de uma carga: a antiga é ignorada
+async function carregarModelo(id) {
+  const minha = ++geracaoDaCarga;
+  el.modelo.value = id;
+  el.carga.classList.remove('erro');
+  const anterior = engine;
+  engine = null;
+  await anterior?.unload?.().catch(() => {});
+
+  const emCache = await hasModelInCache(id).catch(() => false);
+  const titulo = emCache
+    ? `Carregando ${nomeCurto(id)} do cache…`
+    : `Baixando ${nomeCurto(id)} (~${gbDoModelo(id)} GB, só na primeira visita)…`;
+  atualizarCarga(0, titulo);
 
   try {
-    try {
-      engine = await CreateMLCEngine(modelo, { initProgressCallback: progresso }, { context_window_size: CONTEXTO });
-    } catch (err) {
-      // GPU com pouca memoria pode recusar a janela maior: tenta a padrao.
-      console.warn('janela de 8k recusada, voltando pra padrao', err);
-      engine = await CreateMLCEngine(modelo, { initProgressCallback: progresso });
-    }
-    el.progressoTexto.textContent = `${modelo.split('-q4')[0]} pronto na sua GPU`;
-    el.barra.style.width = '100%';
-    el.carregar.textContent = 'Modelo carregado';
-    el.pergunta.disabled = false;
-    el.enviar.disabled = false;
-    el.pergunta.placeholder = 'Pergunte sobre os reviews…';
+    const novo = await criarEngine(id, (r) => {
+      if (minha === geracaoDaCarga) atualizarCarga(r.progress ?? 0, titulo, r.text);
+    });
+    if (minha !== geracaoDaCarga) { novo.unload?.(); return; }
+    engine = novo;
+    atualizarCarga(1, `${nomeCurto(id)} pronto na sua GPU`);
+    setTimeout(() => { if (engine && minha === geracaoDaCarga) el.carga.hidden = true; }, 2500);
     el.pergunta.focus();
+    tentarPendente();
   } catch (err) {
-    el.carregar.disabled = false;
-    el.modelo.disabled = false;
-    adicionarMensagem('erro', `Falha ao carregar o modelo: ${err.message}`);
+    if (minha !== geracaoDaCarga) return;
+    const i = modelosDisponiveis.indexOf(id);
+    const proximo = modelosDisponiveis[i + 1];
+    if (proximo) {
+      adicionarMensagem('sistema', escapar(`${nomeCurto(id)} não coube na sua GPU. Carregando o ${nomeCurto(proximo)}, que é mais leve.`));
+      return carregarModelo(proximo);
+    }
+    el.carga.classList.add('erro');
+    atualizarCarga(null, 'Não consegui carregar a IA');
+    el.cargaMaquina.textContent = err.message;
   }
+}
+
+/** Pergunta feita durante a carga (ou com o servidor dormindo) roda assim que der. */
+function tentarPendente() {
+  if (!pendente || !engine || !tools.length || ocupado) return;
+  const p = pendente;
+  pendente = null;
+  document.querySelector('.msg.aguardando')?.remove();
+  perguntar(p, { jaMostrada: true });
 }
 
 // ---------------------------------------------------------------------------
@@ -368,14 +505,26 @@ function validarArgumentos(tool, args) {
 
 let historico = []; // so perguntas e respostas finais; o rastro de tools fica no painel
 
-async function perguntar(pergunta) {
-  if (ocupado || !engine || !tools.length) return;
+async function perguntar(pergunta, { jaMostrada = false } = {}) {
+  if (ocupado) return;
+  if (!jaMostrada) {
+    el.pergunta.value = '';
+    ajustarAltura();
+    document.querySelector('.boas-vindas')?.remove();
+    adicionarMensagem('usuario', escapar(pergunta));
+  }
+  if (!engine || !tools.length) {
+    if (pendente) return; // ja tem uma esperando
+    pendente = pergunta;
+    adicionarMensagem('sistema aguardando', engine
+      ? 'Acordando o servidor dos reviews; respondo assim que ele voltar.'
+      : 'Respondo assim que a IA terminar de carregar.');
+    return;
+  }
   ocupado = true;
   el.enviar.disabled = true;
-  el.pergunta.value = '';
-  document.querySelector('.boas-vindas')?.remove();
-
-  adicionarMensagem('usuario', escapar(pergunta));
+  el.modelo.disabled = true;
+  rastro = [];
   const bolha = adicionarMensagem('assistente', '<span class="pensando">pensando…</span>');
   const passos = [];
   // Tudo que as tools devolveram nesta pergunta: e a UNICA base aceita pra resposta.
@@ -404,7 +553,7 @@ async function perguntar(pergunta) {
       if (chamadas.length === 0 && passos.length === 0) {
         descartadas++;
         if (descartadas === 1) {
-          renderizarPassos(bolha, passos, 'resposta sem evidência descartada, cobrando a busca…');
+          mostrarStatus(bolha, 'A IA respondeu sem consultar os reviews; pedindo que ela busque…');
           mensagens.push(
             { role: 'assistant', content: 'Vou consultar as ferramentas antes de responder.' },
             { role: 'user', content: 'Chame search_reviews agora, no formato <tool_call>. Não responda sem os resultados.' },
@@ -421,8 +570,9 @@ async function perguntar(pergunta) {
       // Formato de retorno do template do Qwen2.5: <tool_response> no papel user.
       const retornos = [];
       for (const chamada of chamadas) {
+        mostrarStatus(bolha, descreverChamada({ nome: chamada.name, args: chamada.arguments }));
         retornos.push(await executar(chamada, passos, ctx, analise));
-        renderizarPassos(bolha, passos, 'pensando…');
+        mostrarStatus(bolha, 'lendo os reviews e escrevendo…');
       }
       // Sem esta instrucao o modelo pequeno so copia os reviews: ele precisa
       // ouvir de novo a pergunta e o que fazer com o resultado.
@@ -446,7 +596,10 @@ async function perguntar(pergunta) {
     if (!ctx.fontes.length && !ctx.overview) {
       const extras = buscaDeSeguranca(pergunta, analise);
       const retornos = [];
-      for (const chamada of extras) retornos.push(await executar(chamada, passos, ctx, analise));
+      for (const chamada of extras) {
+        mostrarStatus(bolha, descreverChamada({ nome: chamada.name, args: chamada.arguments }));
+        retornos.push(await executar(chamada, passos, ctx, analise));
+      }
       if (ctx.fontes.length) {
         mensagens.push(
           { role: 'assistant', content: extras.map((c) => `<tool_call>\n${JSON.stringify(c)}\n</tool_call>`).join('\n') },
@@ -473,15 +626,12 @@ async function perguntar(pergunta) {
     const numeros = new Map();
     bolha.innerHTML = formatarResposta(final || 'Não consegui montar uma resposta.', ctx, numeros);
     inserirExemplos(bolha, ctx);
-    renderizarPassos(bolha, passos);
     adicionarFontes(bolha, numeros, ctx);
-    const rodape = document.createElement('div');
-    rodape.className = 'rodape';
-    rodape.textContent = `${passos.length} chamada(s) ao MCP · ${segundos}s · gerado na sua GPU` +
-      (descartadas ? ` · ${descartadas} resposta(s) sem evidência descartada(s)` : '') +
-      (semEvidencia ? ' · resposta do modelo descartada: nenhuma fonte' : '');
-    bolha.append(rodape);
-    if (!semEvidencia) await adicionarOndeApareceu(bolha, ctx, rodape);
+    if (!semEvidencia) await adicionarGraficos(bolha, ctx);
+    renderizarBastidores(bolha, rastro, segundos, [
+      ...(descartadas ? [`${descartadas} resposta(s) sem evidência descartada(s)`] : []),
+      ...(semEvidencia ? ['resposta da IA descartada: nenhuma fonte'] : []),
+    ]);
 
     // Sem os review_id no historico: medido, o 3B reaproveitava as citacoes da
     // resposta anterior numa pergunta nova (e a verificacao marcava "inventado").
@@ -492,8 +642,11 @@ async function perguntar(pergunta) {
     adicionarMensagem('erro', escapar(err.message));
   } finally {
     ocupado = false;
+    rastro = null;
     el.enviar.disabled = false;
+    el.modelo.disabled = false;
     el.pergunta.focus();
+    tentarPendente();
   }
 }
 
@@ -526,10 +679,9 @@ async function gerar(mensagens, bolha, passos) {
   for await (const pedaco of stream) {
     texto += pedaco.choices[0]?.delta?.content ?? '';
     if (texto.includes('<tool_call>')) {
-      renderizarPassos(bolha, passos, 'escolhendo ferramenta…');
+      mostrarStatus(bolha, 'decidindo o que buscar…');
     } else {
       bolha.innerHTML = `<p>${escapar(texto)}</p>`;
-      renderizarPassos(bolha, passos);
     }
     el.mensagens.scrollTop = el.mensagens.scrollHeight;
   }
@@ -559,7 +711,7 @@ async function executar(chamada, passos, ctx, analise) {
     else delete args.categoria;
   }
   passos.push(chamada.name);
-  const fim = registrarChamada(`tools/call ${tool.name}`, args);
+  const fim = registrarChamada(tool.name, args);
   let texto;
   try {
     texto = await mcp.callTool(tool.name, args);
@@ -632,20 +784,12 @@ function adicionarMensagem(tipo, html) {
   return div;
 }
 
-function renderizarPassos(bolha, passos, status) {
-  bolha.querySelector('.passos')?.remove();
-  if (status) {
-    const atual = bolha.querySelector('.pensando');
-    if (atual) atual.textContent = status;
-    else if (!bolha.textContent.trim() || bolha.querySelector('p')?.textContent.includes('<tool_call>')) {
-      bolha.innerHTML = `<span class="pensando">${status}</span>`;
-    }
+function mostrarStatus(bolha, status) {
+  const atual = bolha.querySelector('.pensando');
+  if (atual) atual.textContent = status;
+  else if (!bolha.textContent.trim() || bolha.querySelector('p')?.textContent.includes('<tool_call>')) {
+    bolha.innerHTML = `<span class="pensando">${escapar(status)}</span>`;
   }
-  if (!passos.length) return;
-  const div = document.createElement('div');
-  div.className = 'passos';
-  div.innerHTML = passos.map((p) => `<span class="passo">${escapar(p)}</span>`).join('');
-  bolha.append(div);
 }
 
 /**
@@ -739,14 +883,14 @@ function adicionarFontes(bolha, numeros, ctx) {
   const naoCitadas = ctx.fontes.filter((f) => !numeros.has(f.id));
   if (!naoCitadas.length) return;
   const det = document.createElement('details');
-  det.className = 'rodape outros';
+  det.className = 'extra';
   det.innerHTML = `<summary>Mais ${naoCitadas.length} review(s) que a busca trouxe e a resposta não usou</summary>` +
     `<div class="exemplos">${naoCitadas.map(cartaoExemplo).join('')}</div>`;
   bolha.append(det);
 }
 
 // ---------------------------------------------------------------------------
-// ONDE APARECEU: contagem por app e por loja
+// GRAFICOS: onde apareceu e negativos por loja
 // ---------------------------------------------------------------------------
 
 /**
@@ -756,10 +900,10 @@ function adicionarFontes(bolha, numeros, ctx) {
 let numerosDaBase = null;
 function carregarNumerosDaBase() {
   numerosDaBase ??= (async () => {
-    const fim = registrarChamada('tools/call get_app_overview', null);
+    const fim = registrarChamada('get_app_overview', null);
     try {
       const texto = await mcp.callTool('get_app_overview', {});
-      fim('(números da base para a tabela "onde apareceu")\n\n' + texto);
+      fim(texto);
       return lerOverview(texto);
     } catch (err) {
       fim(err.message, { erro: true });
@@ -783,50 +927,124 @@ function lerOverview(texto) {
   return porApp;
 }
 
-async function adicionarOndeApareceu(bolha, ctx, antesDe) {
-  if (!ctx.fontes.length) return;
-  const div = document.createElement('div');
-  div.className = 'onde';
-  div.innerHTML = '<p class="titulo-onde">Onde apareceu</p><p class="carregando">contando…</p>';
-  bolha.insertBefore(div, antesDe);
+/**
+ * Chart.js so é baixado quando a pagina abre (em paralelo com o modelo), e so
+ * uma vez. Se o CDN falhar, os numeros aparecem em tabela.
+ */
+let chartJs = null;
+function carregarChartJs() {
+  chartJs ??= import('https://esm.run/chart.js@4.4.7/auto').then((m) => m.default ?? m.Chart);
+  return chartJs;
+}
 
+/**
+ * Dois graficos de barras horizontais, mesmas cores por loja nos dois:
+ *   1. onde o tema apareceu NESTA busca (contagem das fontes por app e loja)
+ *   2. % de reviews negativos na base INTEIRA (de get_app_overview)
+ * Sao medidas diferentes, entao sao dois graficos e nao um com dois eixos.
+ */
+async function adicionarGraficos(bolha, ctx) {
+  if (!ctx.fontes.length) return;
   const idPorNome = new Map(mapaDeApps().map(([nome, id]) => [nome, id]));
   const contagem = new Map(); // app -> { 'App Store': n, 'Google Play': n }
   for (const f of ctx.fontes) {
     if (!contagem.has(f.app)) contagem.set(f.app, { 'App Store': 0, 'Google Play': 0 });
     contagem.get(f.app)[f.loja]++;
   }
-  const base = await carregarNumerosDaBase();
-
-  const celulaBase = (app, loja) => {
-    const n = base.get(idPorNome.get(app))?.[loja];
-    return n ? `${n.negativos} <span class="pct">de ${n.reviews} (${n.pct}%)</span>` : '—';
-  };
   const linhas = [...contagem].sort((a, b) =>
     (b[1]['App Store'] + b[1]['Google Play']) - (a[1]['App Store'] + a[1]['Google Play']));
-  const total = (loja) => linhas.reduce((soma, [, c]) => soma + c[loja], 0);
+  const apps = linhas.map(([app]) => app);
+  const [base, Chart] = await Promise.all([carregarNumerosDaBase(), carregarChartJs().catch(() => null)]);
+  const naBase = (app, loja) => base.get(idPorNome.get(app))?.[loja];
 
+  const css = getComputedStyle(document.documentElement);
+  const cor = (v) => css.getPropertyValue(v).trim();
+  const lojas = [['App Store', cor('--serie-ios')], ['Google Play', cor('--serie-play')]];
+  const legenda = '<div class="legenda"><span class="loja ios">App Store</span><span class="loja play">Google Play</span></div>';
+  const altura = 24 + apps.length * 44;
+
+  const celulaBase = (app, loja) => {
+    const n = naBase(app, loja);
+    return n ? `${n.negativos} de ${n.reviews} (${n.pct}%)` : '—';
+  };
+  const div = document.createElement('div');
+  div.className = 'graficos';
   div.innerHTML = `
-    <p class="titulo-onde">Onde apareceu</p>
-    <table>
-      <thead>
-        <tr><th rowspan="2">App</th><th colspan="2">Reviews sobre o tema nesta busca</th><th colspan="2">Reviews negativos (1–2★) na base</th></tr>
-        <tr><th><span class="loja ios">App Store</span></th><th><span class="loja play">Google Play</span></th>
-            <th><span class="loja ios">App Store</span></th><th><span class="loja play">Google Play</span></th></tr>
-      </thead>
-      <tbody>
-        ${linhas.map(([app, c]) => `<tr><td>${escapar(app)}</td><td>${c['App Store']}</td><td>${c['Google Play']}</td>
-          <td>${celulaBase(app, 'App Store')}</td><td>${celulaBase(app, 'Google Play')}</td></tr>`).join('')}
-      </tbody>
-      <tfoot><tr><td>Total</td><td>${total('App Store')}</td><td>${total('Google Play')}</td><td colspan="2"></td></tr></tfoot>
-    </table>
-    <p class="nota-onde">"Nesta busca" conta os reviews que a busca semântica trouxe para esta pergunta (até ${TOP_K_MAX} por busca), não todos os reviews do tema. A coluna da base conta todos os reviews de 1 e 2 estrelas coletados de cada app.</p>`;
+    <figure class="grafico">
+      <h3>Onde o tema apareceu</h3>
+      <p class="sub">Reviews que a busca trouxe para esta pergunta</p>
+      ${legenda}<div class="tela" style="height:${altura}px"><canvas aria-label="Reviews encontrados por app e loja"></canvas></div>
+    </figure>
+    <figure class="grafico">
+      <h3>Reviews negativos na base</h3>
+      <p class="sub">% com 1–2★ entre todos os reviews coletados de cada app</p>
+      ${legenda}<div class="tela" style="height:${altura}px"><canvas aria-label="Porcentagem de reviews negativos por app e loja"></canvas></div>
+    </figure>
+    <details class="tabela-graficos">
+      <summary>Ver os números em tabela</summary>
+      <table>
+        <thead><tr><th>App</th><th>Nesta busca: App Store</th><th>Google Play</th><th>Negativos na base: App Store</th><th>Google Play</th></tr></thead>
+        <tbody>${linhas.map(([app, c]) => `<tr><td>${escapar(app)}</td><td>${c['App Store']}</td><td>${c['Google Play']}</td>
+          <td>${celulaBase(app, 'App Store')}</td><td>${celulaBase(app, 'Google Play')}</td></tr>`).join('')}</tbody>
+      </table>
+      <p>"Nesta busca" conta só os reviews que a busca semântica trouxe (até ${TOP_K_MAX} por busca), não todos os reviews do tema.</p>
+    </details>`;
+  bolha.append(div);
+
+  if (!Chart) {
+    div.querySelectorAll('figure').forEach((f) => f.remove());
+    div.querySelector('details').open = true;
+    return;
+  }
+
+  const opcoes = (eixoX, rotulo) => ({
+    indexAxis: 'y',
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: { duration: 300 },
+    datasets: { bar: { categoryPercentage: 0.75, barPercentage: 0.78, maxBarThickness: 14, borderRadius: 4, borderSkipped: 'start' } },
+    plugins: {
+      legend: { display: false },
+      tooltip: { callbacks: { label: (c) => rotulo(c) } },
+    },
+    scales: {
+      x: { ...eixoX, grid: { color: cor('--borda') }, border: { display: false }, ticks: { ...eixoX.ticks, color: cor('--suave'), font: { size: 11 } } },
+      y: { grid: { display: false }, border: { color: cor('--borda') }, ticks: { color: cor('--texto'), font: { size: 12 } } },
+    },
+  });
+
+  const [tela1, tela2] = div.querySelectorAll('canvas');
+  new Chart(tela1, {
+    type: 'bar',
+    data: {
+      labels: apps,
+      datasets: lojas.map(([loja, c]) => ({ label: loja, backgroundColor: c, data: apps.map((app) => contagem.get(app)[loja]) })),
+    },
+    options: opcoes(
+      { beginAtZero: true, ticks: { stepSize: 1, precision: 0 } },
+      (c) => ` ${c.dataset.label}: ${c.raw} review(s)`,
+    ),
+  });
+  new Chart(tela2, {
+    type: 'bar',
+    data: {
+      labels: apps,
+      datasets: lojas.map(([loja, c]) => ({ label: loja, backgroundColor: c, data: apps.map((app) => naBase(app, loja)?.pct ?? null) })),
+    },
+    options: opcoes(
+      { min: 0, max: 100, ticks: { stepSize: 25, callback: (v) => `${v}%` } },
+      (c) => {
+        const n = naBase(c.label, c.dataset.label);
+        return n ? ` ${c.dataset.label}: ${n.negativos} de ${n.reviews} reviews (${n.pct}%)` : ` ${c.dataset.label}: sem dados`;
+      },
+    ),
+  });
 }
 
 async function abrirReview(id) {
   el.dialogoTexto.textContent = 'carregando…';
   el.dialogo.showModal();
-  const fim = registrarChamada('tools/call get_review_by_id', { review_id: id });
+  const fim = registrarChamada('get_review_by_id', { review_id: id });
   try {
     const texto = await mcp.callTool('get_review_by_id', { review_id: id });
     fim(texto);
@@ -841,12 +1059,22 @@ async function abrirReview(id) {
 // EVENTOS
 // ---------------------------------------------------------------------------
 
-el.carregar.addEventListener('click', carregarModelo);
+function ajustarAltura() {
+  el.pergunta.style.height = 'auto';
+  el.pergunta.style.height = `${Math.min(el.pergunta.scrollHeight, 160)}px`;
+}
+
+el.modelo.addEventListener('change', () => carregarModelo(el.modelo.value));
+el.carga.addEventListener('click', (e) => {
+  const botao = e.target.closest('[data-modelo]');
+  if (botao) carregarModelo(botao.dataset.modelo);
+});
 el.formulario.addEventListener('submit', (e) => {
   e.preventDefault();
   const texto = el.pergunta.value.trim();
   if (texto) perguntar(texto);
 });
+el.pergunta.addEventListener('input', ajustarAltura);
 el.pergunta.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
@@ -856,12 +1084,13 @@ el.pergunta.addEventListener('keydown', (e) => {
 el.mensagens.addEventListener('click', (e) => {
   const sugestao = e.target.closest('.sugestao');
   if (sugestao) {
-    if (!engine) { el.pergunta.value = sugestao.textContent; el.carregar.focus(); return; }
     perguntar(sugestao.textContent);
     return;
   }
-  const cita = e.target.closest('.cita.ok, .exemplo');
+  const cita = e.target.closest('.exemplo');
   if (cita) abrirReview(cita.dataset.review);
 });
 
 conectarMcp();
+prepararModelo();
+carregarChartJs().catch(() => {});
