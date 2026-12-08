@@ -252,8 +252,10 @@ export function searchByVector(
   // loja juntos cortam pra 1/16 do corpus.
   const hasMetadataFilter =
     filters.minScore || filters.maxScore || filters.appId || filters.store || filters.appIds;
+  // Categoria + nota baixa corta muito: os apps de casais tem poucos reviews
+  // negativos. Medido: fator 5 devolvia 1 review onde havia 3 validos.
   const overFetchFactor =
-    filters.appId && filters.store ? 25 : filters.appId ? 15 : hasMetadataFilter ? 5 : 1;
+    filters.appId && filters.store ? 25 : filters.appId || filters.appIds ? 15 : hasMetadataFilter ? 5 : 1;
 
   // GOTCHA REAL do sqlite-vec: o LIMIT precisa estar na MESMA consulta do
   // `MATCH`, sem JOIN no meio. Com JOIN direto o motor nao reconhece o limite
