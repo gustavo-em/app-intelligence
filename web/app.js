@@ -159,9 +159,12 @@ async function conectarMcp() {
     el.servidor.textContent = `MCP conectado · ${tools.length} tools`;
     el.servidor.className = 'selo ok';
   } catch (err) {
-    el.servidor.textContent = 'MCP fora do ar';
+    // Servidor gratuito dormindo ou limite por IP: tenta de novo sozinho em
+    // vez de deixar a pagina morta ate alguem dar F5.
+    const limite = /Limite/.test(err.message);
+    el.servidor.textContent = limite ? 'limite atingido · tentando de novo' : 'acordando o servidor…';
     el.servidor.className = 'selo erro';
-    adicionarMensagem('erro', `Não consegui falar com o servidor MCP: ${err.message}`);
+    setTimeout(conectarMcp, limite ? 30_000 : 5_000);
   }
 }
 
