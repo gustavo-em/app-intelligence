@@ -741,6 +741,8 @@ async function gerar(mensagens, bolha, passos) {
 function mostrarRascunho(bolha, texto) {
   const limpo = texto
     .replace(/<tool_call>[\s\S]*$|<[^>\n]*$/, '') // chamada de tool nao é texto da resposta
+    // sequencia "em [F1], [F2] e [F3]" sai inteira, com a virgula, o "e" e o "em"
+    .replace(/(?:\s+(?:em|nos|nas|segundo|conforme|veja)\b)?(?:\s*(?:,|\be\b|\band\b)?\s*\[\s*F\s?\d+\s*\]){2,}/gi, '')
     .replace(/\s*\[\s*F\s?\d+(\s*[,;e]\s*\[?\s*F?\s?\d+\]?)*\s*\]/gi, '')
     .replace(/\[?(ios-\d+|[0-9a-f]{8}-[0-9a-f-]{27})\]?/g, '')
     .replace(/\s*\[[^\]\n]*$/, '') // marcador ainda pela metade no fim do stream
@@ -932,6 +934,12 @@ function formatarResposta(texto, ctx, numeros = new Map()) {
     }
     return `<p>${linhas.join('<br>')}</p>`;
   }).join('');
+  const refDaFonte = (n) => {
+    const fonte = ctx.fontes[n - 1];
+    if (!fonte) return `<span class="cita inventada" title="A fonte F${n} não existe: o modelo inventou">inventado</span>`;
+    numeros.set(fonte.id, n);
+    return `<span class="ref" data-n="${n}"></span>`;
+  };
 
   return blocos
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
@@ -947,16 +955,13 @@ function formatarResposta(texto, ctx, numeros = new Map()) {
       if (!numeros.has(id)) numeros.set(id, numeros.size + 1);
       return `<button type="button" class="cita ok" data-review="${id}" title="Abrir o review ${id}">ver review</button>`;
     })
+    // "chega em [F1], [F2] e [F3]." -> "chega" + 3 refs + "." : os marcadores
+    // viram cartoes embaixo do paragrafo, entao a virgula, o "e" e o "em" que
+    // os ligavam sobrariam soltos no texto ("chega em , , e .").
+    .replace(/(?:\s+(?:em|nos|nas|segundo|conforme|veja)\b)?((?:\s*(?:,|\be\b|\band\b)?\s*\[\s*F\s?\d+\s*\]){2,})/gi,
+      (_, seq) => [...seq.matchAll(/F\s?(\d+)/g)].map((m) => refDaFonte(Number(m[1]))).join(''))
     // [F3] -> chip do review da fonte 3; fonte que nao existe = inventada.
-    .replace(/\[\s*F\s?(\d+)\s*\]|\bF(\d+)\b/g, (_, a, b) => {
-      const n = Number(a ?? b);
-      const fonte = ctx.fontes[n - 1];
-      if (!fonte) {
-        return `<span class="cita inventada" title="A fonte F${n} não existe: o modelo inventou">inventado</span>`;
-      }
-      numeros.set(fonte.id, n);
-      return `<span class="ref" data-n="${n}"></span>`;
-    })
+    .replace(/\[\s*F\s?(\d+)\s*\]|\bF(\d+)\b/g, (_, a, b) => refDaFonte(Number(a ?? b)))
     .replace(/\u0000INVENTADO\u0000/g,
       '<span class="cita inventada" title="O modelo pôs um marcador no lugar de um review real">inventado</span>');
 }
