@@ -452,8 +452,8 @@ function analisarPergunta(pergunta) {
     return {
       apps: [],
       ehReclamacao,
-      categoria: null,
-      texto: 'A pergunta pede números: chame get_app_overview e responda em 2 frases usando a linha do RANKING' +
+      categoria,
+      texto: 'A pergunta pede números: chame get_app_overview' + (categoria ? ` com categoria "${categoria}"` : '') + ' e responda em 2 frases usando a linha do RANKING' +
         (loja ? ` da ${loja === 'ios' ? 'App Store' : 'Google Play'}` : '') + ', com a porcentagem e a contagem.',
       loja,
     };
@@ -635,6 +635,11 @@ async function perguntar(pergunta, { jaMostrada = false } = {}) {
     }
 
     let final = resposta.replace(/<tool_call>[\s\S]*?(<\/tool_call>|$)/g, '').trim();
+    // O 3B as vezes abre a resposta repetindo a pergunta (e ate cola um [F1]
+    // nela). Primeiro paragrafo igual a pergunta sai.
+    const soLetras = (t) => semAcento(t).replace(/\[\s*f\s?\d+\s*\]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+    const [primeiro, ...resto] = final.split(/\n\s*\n/);
+    if (resto.length && soLetras(primeiro) === soLetras(pergunta)) final = resto.join('\n\n').trim();
 
     // PORTAO DE EVIDENCIA: sem nenhuma fonte e sem a tabela de numeros, o que
     // o modelo escreveu nao tem de onde ter vindo. Medido: o 3B recebeu "nenhum
@@ -643,7 +648,7 @@ async function perguntar(pergunta, { jaMostrada = false } = {}) {
     const semEvidencia = !ctx.fontes.length && !ctx.overview && !ctx.contagem && !ctx.ids.size;
     if (semEvidencia) {
       final = 'Não encontrei reviews sobre isso na base: nenhuma busca trouxe um review acima do limite de ' +
-        'similaridade. A base tem reviews de 8 apps de casais e de namoro; tente descrever o problema com as ' +
+        'similaridade. A base tem reviews de apps de casal e de relacionamento; tente descrever o problema com as ' +
         'palavras que um usuário escreveria num review.';
     }
     const segundos = ((performance.now() - inicio) / 1000).toFixed(1);

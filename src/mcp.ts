@@ -234,21 +234,25 @@ export function buildMcpServer(): McpServer {
         'nota media, quantos negativos (1-2 estrelas) e quantos positivos (4-5 estrelas), ' +
         'mais as estatisticas globais de cada app em cada loja (nota, total de ratings, ' +
         'instalacoes so na Play). ' +
-        'NAO recebe parametro: devolve a tabela completa de todos os apps juntos. ' +
+        'Sem parametro devolve a tabela de todos os apps juntos; com categoria, so os apps dela. ' +
         'Use SEMPRE que a pergunta envolver quantidade, contagem, media, proporcao ou ' +
         'comparacao numerica entre apps. NUNCA tente contar usando search_reviews.',
-      inputSchema: z.object({}),
+      inputSchema: z.object({
+        categoria: z.enum(Object.keys(CATEGORIAS) as [string, ...string[]]).optional()
+          .describe('Restringe a tabela e o ranking a uma categoria de apps (casais ou namoro).'),
+      }),
     },
-    async () => {
+    async ({ categoria }) => {
       const dbStats = indexStats(db);
-      const appStats = statsByApp(db);
+      const daCategoria = categoria ? new Set(CATEGORIAS[categoria]) : null;
+      const appStats = statsByApp(db).filter((app) => !daCategoria || daCategoria.has(app.app_id));
 
       let snaps: Record<string, any> = {};
       try { snaps = JSON.parse(readFileSync(APP_META_JSON, 'utf8')); } catch { /* sem snapshot */ }
 
       const lines = [
-        'DATASET LOCAL (indexado para busca semantica)',
-        `  reviews indexados: ${dbStats.reviews} | chunks: ${dbStats.chunks} | apps: ${new Set(appStats.map((app) => app.app_id)).size}`,
+        'DATASET LOCAL (indexado para busca semantica)' + (categoria ? ` — so apps da categoria ${categoria}` : ''),
+        `  reviews indexados (base toda): ${dbStats.reviews} | chunks: ${dbStats.chunks} | apps${categoria ? ' nesta categoria' : ''}: ${new Set(appStats.map((app) => app.app_id)).size}`,
         `  modelo de embedding: ${dbStats.model} (${dbStats.dimensions} dimensoes)`,
         '',
       ];
